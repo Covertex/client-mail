@@ -18,12 +18,18 @@ function addAccount(email: string, pass: string, imap: string, smtp: string, nam
 }
 
 switch (cmd) {
+  case "has-admin":
+    process.exit((db.prepare("SELECT COUNT(*) AS c FROM users WHERE is_admin = 1").get() as { c: number }).c ? 0 : 1);
   case "add-admin":
-  case "add-user":
+  case "add-user": {
+    // Password from ADMIN_PASSWORD (keeps it out of the process list) or the 3rd argument.
+    const pass = process.env.ADMIN_PASSWORD || a[2];
+    if (!pass) { console.error("Lipsește parola"); process.exit(1); }
     db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES (?, ?, ?, ?)")
-      .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(a[2], 10), cmd === "add-admin" ? 1 : 0);
+      .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(pass, 10), cmd === "add-admin" ? 1 : 0);
     console.log(`Utilizator adăugat: ${a[0]}`);
     break;
+  }
   case "add-gmail":
     addAccount(a[0], a[1], "imap.gmail.com", "smtp.gmail.com", a[2] ?? a[0]);
     break;

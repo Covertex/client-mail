@@ -8,5 +8,5 @@ if (!secret) throw new Error("JWT_SECRET is not set");
 
 const app = buildApp(db, { jwtSecret: secret });
 startSyncLoop(db, Number(process.env.SYNC_INTERVAL_MS ?? 60_000));
-await app.listen({ port: Number(process.env.PORT ?? 3000), host: "0.0.0.0" });
+await app.listen({ port: Number(process.env.PORT ?? 3000), host: process.env.HOST ?? "127.0.0.1" });
 console.log("client-mail server pornit");

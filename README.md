@@ -34,3 +34,8 @@ Pe telefon: deschideți adresa aplicației în browser și alegeți „Adaugă p
 cu Claude (`claude-opus-5-5`, configurabil cu `DRAFT_MODEL`). Ciorna ajunge doar în căsuța de text:
 **serverul nu trimite niciodată un mail fără ca un coleg să apese Trimite.**
 Cheia API Anthropic se pune din aplicație (Administrare → Asistent AI) și se păstrează criptată pe server.
+
+## Instalare pe VPS (Ubuntu)
+
+Vezi `scripts/install.sh`: instalează Node.js, Caddy (HTTPS automat), serviciul systemd, firewall și backup zilnic,
+apoi cere în terminal datele primului administrator. Actualizări: `bash /opt/client-mail/scripts/update.sh`.
