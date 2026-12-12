@@ -1,0 +1,32 @@
+// Usage:
+//   npm run admin -- add-user <username> "<Nume afișat>" <parolă>
+//   npm run admin -- add-gmail <email> <parolă-de-aplicație> "<Nume cont>"
+//   npm run admin -- add-imap <email> <parolă> <imap-host> <smtp-host> "<Nume cont>"
+import bcrypt from "bcryptjs";
+import { openDb } from "./db.js";
+import { encrypt } from "./crypto.js";
+
+const db = openDb(process.env.DB_FILE ?? "data/mail.db");
+const [cmd, ...a] = process.argv.slice(2);
+
+function addAccount(email: string, pass: string, imap: string, smtp: string, name: string) {
+  db.prepare(
+    `INSERT INTO accounts (name, email, imap_host, smtp_host, username, password_enc) VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(name, email, imap, smtp, email, encrypt(pass));
+  console.log(`Cont adăugat: ${email}`);
+}
+
+switch (cmd) {
+  case "add-user":
+    db.prepare("INSERT INTO users (username, display_name, password_hash) VALUES (?, ?, ?)").run(a[0], a[1], bcrypt.hashSync(a[2], 10));
+    console.log(`Utilizator adăugat: ${a[0]}`);
+    break;
+  case "add-gmail":
+    addAccount(a[0], a[1], "imap.gmail.com", "smtp.gmail.com", a[2] ?? a[0]);
+    break;
+  case "add-imap":
+    addAccount(a[0], a[1], a[2], a[3], a[4] ?? a[0]);
+    break;
+  default:
+    console.log("Comenzi: add-user, add-gmail, add-imap (vezi comentariul din src/admin.ts)");
+}

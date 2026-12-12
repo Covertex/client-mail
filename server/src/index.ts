@@ -1,0 +1,12 @@
+import { openDb } from "./db.js";
+import { buildApp } from "./app.js";
+import { startSyncLoop } from "./sync.js";
+
+const db = openDb(process.env.DB_FILE ?? "data/mail.db");
+const secret = process.env.JWT_SECRET;
+if (!secret) throw new Error("JWT_SECRET is not set");
+
+const app = buildApp(db, { jwtSecret: secret });
+startSyncLoop(db, Number(process.env.SYNC_INTERVAL_MS ?? 60_000));
+await app.listen({ port: Number(process.env.PORT ?? 3000), host: "0.0.0.0" });
+console.log("client-mail server pornit");
