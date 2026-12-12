@@ -31,6 +31,8 @@ fi
 echo "==> Utilizator de sistem și foldere"
 id -u clientmail >/dev/null 2>&1 || useradd --system --home "$DATA_DIR" --shell /usr/sbin/nologin clientmail
 mkdir -p "$DATA_DIR" && chown clientmail:clientmail "$DATA_DIR" && chmod 700 "$DATA_DIR"
+# Caddy servește interfața din $APP_DIR/web/dist, deci trebuie să poată citi folderul.
+usermod -aG clientmail caddy
 
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "==> Chei secrete (generate local, rămân pe server)"
@@ -46,9 +48,15 @@ ENV
   chown root:clientmail "$ENV_FILE" && chmod 640 "$ENV_FILE"
 fi
 
+echo "==> Drepturi de citire pentru serviciu"
+# Unele imagini Ubuntu au umask restrictiv: serviciul (utilizatorul clientmail) trebuie să poată citi codul.
+chown -R root:clientmail "$APP_DIR"
+chmod -R u+rwX,g+rX,o-rwx "$APP_DIR"
+
 echo "==> Construire aplicație"
 cd "$APP_DIR/server" && npm ci && npm run build
 cd "$APP_DIR/web" && npm ci && npm run build
+chown -R root:clientmail "$APP_DIR" && chmod -R u+rwX,g+rX,o-rwx "$APP_DIR"
 
 echo "==> Serviciu care pornește singur"
 cat > /etc/systemd/system/client-mail.service <<UNIT
@@ -95,7 +103,7 @@ $DOMAIN {
   }
 }
 CADDY
-systemctl reload caddy || systemctl restart caddy
+systemctl restart caddy
 
 echo "==> Firewall"
 ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable
