@@ -52,11 +52,11 @@ describe("organizare", () => {
   });
 
   it("notificările ajung doar la cei cu acces la cont", async () => {
-    saveSubscription(db, 1, { endpoint: "https://push.example/m", keys: { p256dh: "a", auth: "b" } });
-    saveSubscription(db, 2, { endpoint: "https://push.example/a", keys: { p256dh: "a", auth: "b" } });
+    saveSubscription(db, 1, { endpoint: "https://fcm.googleapis.com/fcm/send/m", keys: { p256dh: "a", auth: "b" } });
+    saveSubscription(db, 2, { endpoint: "https://fcm.googleapis.com/fcm/send/a", keys: { p256dh: "a", auth: "b" } });
     const send = vi.fn(async () => ({}) as any);
     await notifyNewMail(db, 2, [{ from: "X <x@y.ro>", subject: "Salut" }], send as any);
-    expect(send.mock.calls.map((c: any) => c[0].endpoint)).toEqual(["https://push.example/m"]);
+    expect(send.mock.calls.map((c: any) => c[0].endpoint)).toEqual(["https://fcm.googleapis.com/fcm/send/m"]);
     expect(JSON.parse((send.mock.calls[0] as any)[1])).toMatchObject({ title: "X · B", body: "Salut" });
   });
 });

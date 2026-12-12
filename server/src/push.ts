@@ -1,6 +1,7 @@
 import webpush from "web-push";
 import type { DB } from "./db.js";
 import { allowedAccounts } from "./access.js";
+import { isPushEndpoint } from "./limits.js";
 
 // Notifications for new mail on PC and phone (Web Push). The keys are created once
 // and kept in the database.
@@ -28,7 +29,7 @@ export async function notifyNewMail(db: DB, accountId: number, mails: { from: st
     ? { title: `${name(mails[0].from)} · ${acc?.name ?? ""}`, body: mails[0].subject || "(fără subiect)", tag: `acc${accountId}` }
     : { title: `${mails.length} mailuri noi · ${acc?.name ?? ""}`, body: mails.slice(0, 3).map((m) => `${name(m.from)}: ${m.subject}`).join("\n"), tag: `acc${accountId}` });
   for (const s of subs) {
-    if (!allowedAccounts(db, s.user_id).has(accountId)) continue;
+    if (!allowedAccounts(db, s.user_id).has(accountId) || !isPushEndpoint(s.endpoint)) continue;
     try {
       await send({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, payload, { vapidDetails: { subject: "mailto:noreply@localhost", ...keys }, TTL: 3600 });
     } catch (e) {

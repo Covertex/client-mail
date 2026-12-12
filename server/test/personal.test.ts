@@ -89,8 +89,8 @@ describe("preferințe personale", () => {
     expect(await unread(ana)).toEqual([2]);
     expect((await app.inject({ method: "POST", url: "/api/admin/read-before", headers: h(ana), payload: { before: "2026-12-05T00:00:00.000Z", accountIds: [1] } })).statusCode).toBe(403);
     // A colleague added later starts with old mail read as well.
-    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(marius), payload: { username: "ion", display_name: "Ion", password: "parola1", accountIds: [1] } });
-    const ionT = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "ion", password: "parola1" } })).json().token;
+    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(marius), payload: { username: "ion", display_name: "Ion", password: "parola12", accountIds: [1] } });
+    const ionT = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "ion", password: "parola12" } })).json().token;
     expect(await unread(ionT)).toEqual([2]);
   });
 

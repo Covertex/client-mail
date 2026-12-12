@@ -14,7 +14,6 @@
   "license": "ISC",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
-    "@fastify/cors": "^11.4.3",
     "@fastify/jwt": "^10.2.9",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.2.0",

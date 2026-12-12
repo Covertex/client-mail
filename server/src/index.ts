@@ -7,7 +7,7 @@ const db = openDb(process.env.DB_FILE ?? "data/mail.db");
 const secret = process.env.JWT_SECRET;
 if (!secret) throw new Error("JWT_SECRET is not set");
 
-const app = buildApp(db, { jwtSecret: secret });
+const app = buildApp(db, { jwtSecret: secret, corsOrigins: process.env.CORS_ORIGINS?.split(",").map((o) => o.trim()).filter(Boolean) });
 // Notify colleagues about mail that just arrived (not about old mail on first download).
 setNewMailHook((accountId, mails) => void notifyNewMail(db, accountId, mails.filter((m) => Date.now() - new Date(m.date).getTime() < 86400_000)).catch(() => {}));
 startSyncLoop(db, Number(process.env.SYNC_INTERVAL_MS ?? 60_000));

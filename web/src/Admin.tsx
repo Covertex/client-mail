@@ -66,7 +66,7 @@ function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser
     }}>
       <label>Nume <input required value={u.display_name} onChange={(e) => setU({ ...u, display_name: e.target.value })} /></label>
       <label>Utilizator <input required value={u.username} onChange={(e) => setU({ ...u, username: e.target.value })} autoComplete="off" /></label>
-      <label>Parolă <input type="password" required={!initial} minLength={6} value={u.password ?? ""} onChange={(e) => setU({ ...u, password: e.target.value })} placeholder={initial ? "neschimbată" : "minim 6 caractere"} autoComplete="new-password" /></label>
+      <label>Parolă <input type="password" required={!initial} minLength={8} value={u.password ?? ""} onChange={(e) => setU({ ...u, password: e.target.value })} placeholder={initial ? "neschimbată" : "minim 8 caractere"} autoComplete="new-password" /></label>
       <label className="check"><input type="checkbox" checked={u.is_admin} onChange={(e) => setU({ ...u, is_admin: e.target.checked })} /> Administrator (vede toate conturile și poate face setări)</label>
       {!u.is_admin && (
         <fieldset>
