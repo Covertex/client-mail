@@ -1,6 +1,6 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
-import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Signature, UserInput } from "./api";
+import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Scheduled, SearchFilters, SendMail, Signature, UserInput } from "./api";
 
 type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null };
 const LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#0f6cbd"/><text x="60" y="26" font-family="Arial" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">COVERTEX</text></svg>');
@@ -25,7 +25,10 @@ let folders = accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j
 
 const now = Date.now();
 const H = 3_600_000;
-type Msg = MessageRow & { folder_id: number; body: string; html?: string; message_id: string };
+type Msg = MessageRow & { folder_id: number; body: string; html?: string; message_id: string; att?: { index: number; filename: string; contentType: string; size: number }[] };
+let outboxSeq = 0;
+const outbox: (Scheduled & { owner: string; deliver: () => void })[] = [];
+setInterval(() => { const now = new Date().toISOString(); for (const o of [...outbox]) if (o.send_at <= now) { outbox.splice(outbox.indexOf(o), 1); o.deliver(); } }, 1000);
 const sample: [number, string, string, string, number][] = [
   [1, "Ion Popescu <ion@client.example>", "Ofertă folie PVC 500 mp", "Bună ziua,\n\nAș dori o ofertă pentru 500 mp de folie PVC transparentă, 0,5 mm, livrare în Cluj.\n\nMulțumesc,\nIon Popescu", 0.3],
   [1, "Maria Ionescu <maria@firma.example>", "Programare montaj terasă", "Bună ziua,\n\nPutem programa montajul pentru joi dimineață?\n\nO zi bună,\nMaria", 2],
@@ -44,6 +47,7 @@ const msgs: Msg[] = sample.map(([folder_id, from, subject, body, hoursAgo], i) =
   date: new Date(now - hoursAgo * H).toISOString(), snippet: body.replace(/\s+/g, " ").slice(0, 120),
   has_attachments: subject.startsWith("Factura") ? 1 : 0, flagged: 0, is_read: 0, message_id: `<demo${i}@covertex>`,
 }));
+for (const m of msgs) if (m.has_attachments) m.att = [{ index: 0, filename: `${m.subject}.pdf`, contentType: "application/pdf", size: 184_000 }];
 // One formatted newsletter-style mail, to show that HTML keeps its look in replies too.
 msgs[0].html = `<div style="font-family:Arial,sans-serif"><p>Bună ziua,</p><p>Aș dori o ofertă pentru <b style="color:#c0392b">500 mp</b> de folie PVC transparentă:</p>
 <table style="border-collapse:collapse"><tr style="background:#1f6fb2;color:#fff"><th style="padding:4px 10px">Produs</th><th style="padding:4px 10px">Cantitate</th></tr>
@@ -96,14 +100,14 @@ export const api = {
   },
   messages: (folderId: number, unread = false) => ok<MessageRow[]>(
     msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
-      .map(({ body: _b, html: _h, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0 }))),
+      .map(({ body: _b, html: _h, att: _a, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0 }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());
     const readBy = users.filter((u) => reads.get(u.username)?.has(id))
       .map((u) => ({ display_name: u.display_name, read_at: reads.get(u.username)!.get(id)! }))
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
-    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body }, readBy, claim: claimOf(id) });
+    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body, attachments: m.att ?? [] }, readBy, claim: claimOf(id) });
   },
   async claim(id: number, takeOver = false) {
     const c = claims.get(id);
@@ -132,15 +136,58 @@ export const api = {
       : `<div>Pe ${new Date(o.date).toLocaleString("ro-RO")}, ${e(o.from_addr)} a scris:<blockquote style="margin:4px 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex">${orig}</blockquote></div>`;
     return delay({ signatureHtml: sigHtml, quoteHtml });
   },
-  async send(mail: { accountId: number; to: string; subject: string; text: string; html?: string; quote?: { messageId: number; kind: "reply" | "forward" } }) {
-    const f = folders.find((x) => x.account_id === mail.accountId && x.special_use === "\\Sent")!;
-    const body = mail.text;
-    const o = mail.quote && msgs.find((x) => x.id === mail.quote!.messageId);
-    const html = o ? `${mail.html ?? ""}<br><div>Pe ${new Date(o.date).toLocaleString("ro-RO")}, ${o.from_addr.replace(/</g, "&lt;")} a scris:</div><blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${o.html ?? o.body.replace(/</g, "&lt;").replace(/\n/g, "<br>")}</blockquote>` : mail.html;
-    msgs.push({ html, id: msgs.length + 1, folder_id: f.id, from_addr: accounts.find((a) => a.id === mail.accountId)!.email, to_addr: mail.to,
-      subject: mail.subject, body, date: new Date().toISOString(), snippet: body.slice(0, 120), has_attachments: 0, flagged: 0, is_read: 0, message_id: "" });
-    mine().set(msgs.length, new Date().toISOString());
-    return delay({ queued: false });
+  async send(mail: SendMail) {
+    const deliver = () => {
+      const f = folders.find((x) => x.account_id === mail.accountId && x.special_use === "\\Sent")!;
+      const body = mail.text;
+      const att = [...(mail.attachments ?? []).map((a, i) => ({ index: i, filename: a.filename, contentType: a.contentType, size: Math.floor(a.data.length * 0.75) }))];
+      msgs.push({ html: mail.html, id: msgs.length + 1, folder_id: f.id, from_addr: accounts.find((a) => a.id === mail.accountId)!.email, to_addr: mail.to,
+        subject: mail.subject, body, date: new Date().toISOString(), snippet: body.slice(0, 120), has_attachments: att.length || mail.forwardFrom?.indexes.length ? 1 : 0, flagged: 0, is_read: 0, message_id: "", att });
+      mine().set(msgs.length, new Date().toISOString());
+    };
+    // Like the real server: wait 10 s (or until the scheduled time) so it can be cancelled.
+    const id = ++outboxSeq;
+    const sendAt = mail.sendAt ?? new Date(Date.now() + 10_000).toISOString();
+    outbox.push({ id, account_id: mail.accountId, to_addr: mail.to, subject: mail.subject, send_at: sendAt, status: "waiting", error: null, owner: current ?? "", deliver });
+    return delay({ queued: false, scheduledId: id, sendAt, undoable: !mail.sendAt });
+  },
+  scheduled: () => delay(outbox.filter((o) => o.owner === current).map(({ deliver: _d, owner: _o, ...o }) => o)),
+  async cancelScheduled(id: number) {
+    const i = outbox.findIndex((o) => o.id === id);
+    if (i < 0) throw new Error("Mesajul a plecat deja");
+    outbox.splice(i, 1); return delay({ ok: true });
+  },
+  async contacts(q: string) {
+    const seen = new Map<string, { name: string; email: string }>();
+    for (const m of msgs) for (const p of [m.from_addr, ...m.to_addr.split(",")]) {
+      const mm = p.trim().match(/^(.*?)\s*<([^>]+)>$/) ?? p.trim().match(/^()(\S+@\S+)$/);
+      if (mm && (mm[1] + mm[2]).toLowerCase().includes(q.toLowerCase()) && !accounts.some((a) => a.email === mm[2])) seen.set(mm[2], { name: mm[1], email: mm[2] });
+    }
+    return delay([...seen.values()].slice(0, 10));
+  },
+  async search(f: SearchFilters) {
+    const words = (f.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const res = msgs.filter((m) => {
+      const fo = folders.find((x) => x.id === m.folder_id)!;
+      if (!allowed().has(fo.account_id) || myHidden().has(m.id)) return false;
+      if (f.accountId && fo.account_id !== f.accountId) return false;
+      const hay = `${m.subject} ${m.from_addr} ${m.to_addr} ${m.body}`.toLowerCase();
+      if (!words.every((w) => hay.includes(w))) return false;
+      if (f.from && !m.from_addr.toLowerCase().includes(f.from.toLowerCase())) return false;
+      if (f.after && m.date < new Date(f.after).toISOString()) return false;
+      if (f.before && m.date >= new Date(new Date(f.before).getTime() + 86400000).toISOString()) return false;
+      if (f.attachments && !m.has_attachments) return false;
+      if (f.unread && mine().has(m.id)) return false;
+      return true;
+    }).sort((a, b) => b.date.localeCompare(a.date)).map(({ body: _b, html: _h, att: _a, ...m }) => {
+      const fo = folders.find((x) => x.id === m.folder_id)!;
+      return { ...m, is_read: mine().has(m.id) ? 1 : 0, folder_name: fo.name, account_name: accounts.find((a) => a.id === fo.account_id)!.name };
+    });
+    return delay(res);
+  },
+  async attachment(messageId: number, index: number) {
+    const a = msgs.find((m) => m.id === messageId)?.att?.[index];
+    return new Blob([`Fișier demonstrativ: ${a?.filename ?? "atasament"}`], { type: "text/plain" });
   },
 };
 let demoAiKey: string | null = "demo";

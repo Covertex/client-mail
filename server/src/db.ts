@@ -96,6 +96,18 @@ CREATE TABLE IF NOT EXISTS read_cutoffs (
   applied_up_to INTEGER NOT NULL DEFAULT 0
 );
 
+-- Mails waiting to be sent (undo window or scheduled time).
+CREATE TABLE IF NOT EXISTS outbox (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL,
+  to_addr TEXT, subject TEXT,
+  payload TEXT NOT NULL,
+  send_at TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  error TEXT
+);
+
 -- "Mă ocup eu": one colleague takes charge of a message; everyone sees who.
 CREATE TABLE IF NOT EXISTS claims (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
@@ -121,5 +133,8 @@ export function openDb(file: string): DB {
   // Per-user email signature (added after the first release).
   const cols = new Set((db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name));
   if (!cols.has("signature")) db.exec("ALTER TABLE users ADD COLUMN signature TEXT");
+  // List of a message's attachments (names and sizes; the files stay on the mail server).
+  const mcols = new Set((db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name));
+  if (!mcols.has("attachments")) db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
   return db;
 }

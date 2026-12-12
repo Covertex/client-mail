@@ -5,7 +5,7 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 export interface Folder { id: number; account_id: number; name: string; special_use: string | null; unread: number }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
 export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number }
-export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
@@ -87,8 +87,33 @@ export const api = {
     readBefore: (before: string, accountIds: number[]) =>
       call<{ marked: number }>("/api/admin/read-before", { method: "POST", body: JSON.stringify({ before, accountIds }) }),
   },
-  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; html?: string; inReplyTo?: string; withSignature?: boolean; quote?: { messageId: number; kind: "reply" | "forward" } }) => queued("/api/send", mail),
+  // The server holds a mail a few seconds (or until sendAt) so it can be cancelled.
+  async send(mail: SendMail): Promise<{ queued: boolean; scheduledId?: number; sendAt?: string; undoable?: boolean }> {
+    try { return { queued: false, ...(await call<{ scheduledId?: number; sendAt?: string; undoable?: boolean }>("/api/send", { method: "POST", body: JSON.stringify(mail) })) }; }
+    catch (e) { if (navigator.onLine) throw e; return queued("/api/send", mail); }
+  },
+  scheduled: () => call<Scheduled[]>("/api/scheduled"),
+  cancelScheduled: (id: number) => call(`/api/scheduled/${id}`, { method: "DELETE", body: "{}" }),
+  contacts: (q: string) => call<{ name: string; email: string }[]>(`/api/contacts?q=${encodeURIComponent(q)}`),
+  search: (f: SearchFilters) => call<(MessageRow & { folder_name: string; account_name: string })[]>(
+    `/api/search?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== "" && v !== undefined && v !== false).map(([k, v]) => [k, v === true ? "1" : String(v)]))}`),
+  async attachment(messageId: number, index: number) {
+    const res = await fetch(`${BASE}/api/messages/${messageId}/attachments/${index}`, { headers: { authorization: `Bearer ${session.token}` } });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
+    return res.blob();
+  },
 };
+
+export interface SendMail {
+  accountId: number; to: string; cc?: string; subject: string; text: string; html?: string; inReplyTo?: string; withSignature?: boolean;
+  quote?: { messageId: number; kind: "reply" | "forward" };
+  attachments?: { filename: string; contentType: string; data: string }[];
+  forwardFrom?: { messageId: number; indexes: number[] };
+  sendAt?: string;
+}
+export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
+export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number }
+export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
 
 // Writes made offline wait in an outbox on the device and go out when the connection returns.
 type Pending = { path: string; body: unknown };

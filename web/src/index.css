@@ -147,3 +147,30 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .row.picked { background: #e8f1fb; }
 .row.unread { padding-left: 31px !important; }
 .more { display: block; margin: 10px auto; color: var(--blue); }
+.addr { position: relative; flex: 1; display: flex; }
+.addr input { flex: 1; }
+.suggest { position: absolute; top: 100%; left: 0; right: 0; z-index: 20; list-style: none; margin: 2px 0 0; padding: 4px 0; background: #fff; border: 1px solid #ccc; border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,.12); }
+.suggest li { padding: 5px 10px; cursor: pointer; font-size: 13px; }
+.suggest li span { color: #666; }
+.suggest li.hi, .suggest li:hover { background: #e8f1fb; }
+.att-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+.att { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border: 1px solid #d0d7de; border-radius: 4px; background: #f7f9fb; font-size: 13px; cursor: pointer; }
+.att.off { opacity: .5; text-decoration: line-through; }
+.att button { padding: 0 4px; }
+.later { font-size: 13px; display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; }
+.compose-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.search-wrap { position: relative; display: flex; align-items: center; flex: 1; max-width: 560px; }
+.search-wrap .search { flex: 1; }
+.filt { color: #fff; margin-left: 4px; }
+.filt.on { background: rgba(255,255,255,.25); }
+.filters { position: absolute; top: 110%; left: 0; z-index: 30; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 6px; padding: 12px; width: 320px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; }
+.filters label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.filters label.check { justify-content: flex-start; }
+.row-where { font-size: 11px; color: #777; margin-top: 2px; }
+.sched-link { font-size: 12px; color: #8a5a00; margin-bottom: 4px; }
+.sched { background: #fff8e6; border-radius: 6px; padding: 6px; margin: 0 6px 8px; font-size: 12px; }
+.sched-row { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #f0e2bf; }
+.sched-row button { font-size: 11px; padding: 2px 6px; }
+.overlay { z-index: 100; }
+.sched-row > div { min-width: 0; overflow-wrap: anywhere; }
+.compose label.check { display: inline-flex; grid-template-columns: none; }

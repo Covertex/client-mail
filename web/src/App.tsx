@@ -3,7 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
-import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Signature } from "./backend";
+import { AddressInput, downloadAttachment, formatSize, readFile, type NewFile } from "./ComposeExtras";
+import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Scheduled, type SearchFilters, type Signature } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
   "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
@@ -41,7 +42,12 @@ interface Draft {
   accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string;
   replyToId?: number;                       // message the AI assistant answers
   quote?: { kind: "reply" | "forward"; message: MessageFull };  // original kept with its formatting
+  html?: string;                            // whole body, when reopening a cancelled send
+  files?: NewFile[];
+  keepAttachments?: number[];               // forwarded mail's attachments still included
 }
+// What the compose window hands back after "Trimite": a message, and how to undo it.
+type Sent = { text: string; scheduledId?: number; undoable?: boolean; draft: Draft };
 
 // AI helper: the colleague writes price and notes, the assistant writes a draft
 // into the message box. Sending stays a manual click on "Trimite".
@@ -68,12 +74,18 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
   );
 }
 
-function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: string | null) => void }) {
+function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: Sent | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [withSig, setWithSig] = useState(!!signature);
   const [start, setStart] = useState<{ signatureHtml: string | null; quoteHtml: string | null } | null>(null);
   const editor = useRef<BodyEditorHandle>(null);
   const q = d.quote;
+  const fwdAtt = q?.kind === "forward" ? q.message.body?.attachments ?? [] : [];
+  const [keep, setKeep] = useState<number[]>(draft.keepAttachments ?? fwdAtt.map((a) => a.index));
+  const [files, setFiles] = useState<NewFile[]>(draft.files ?? []);
+  const [later, setLater] = useState(false); const [sendAt, setSendAt] = useState("");
+  const fileInput = useRef<HTMLInputElement>(null);
+  const total = files.reduce((n, f) => n + f.size, 0);
   useEffect(() => {
     api.composeStart(q ? { messageId: q.message.id, kind: q.kind } : undefined)
       .then((r) => setStart({ signatureHtml: r.signatureHtml, quoteHtml: r.quoteHtml && DOMPurify.sanitize(r.quoteHtml, { FORBID_TAGS: ["form", "input", "button", "textarea", "select", "style"] }) }))
@@ -89,37 +101,67 @@ function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts:
       <div className="compose">
         <div className="compose-head"><b>{q?.kind === "forward" ? "Redirecționare" : q ? "Răspuns" : "Mesaj nou"}</b><button className="ghost" onClick={() => onClose(null)}>✕</button></div>
         <label>De la <select value={d.accountId} onChange={upd("accountId")}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.email})</option>)}</select></label>
-        <label>Către <input value={d.to} onChange={upd("to")} /></label>
-        <label>Cc <input value={d.cc} onChange={upd("cc")} /></label>
+        <label>Către <AddressInput value={d.to} onChange={(to) => setD({ ...d, to })} /></label>
+        <label>Cc <AddressInput value={d.cc} onChange={(cc) => setD({ ...d, cc })} /></label>
         <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
         {aiEnabled && <Assistant draft={d} onText={(t) => editor.current?.setReply(textToHtml(t))} />}
         <div className="toolbar">
           {tool("bold", <b>B</b>, "Îngroșat")}{tool("italic", <i>I</i>, "Cursiv")}{tool("underline", <u>U</u>, "Subliniat")}
           {tool("insertUnorderedList", "• Listă", "Listă")}
+          <button type="button" title="Atașează fișiere" onClick={() => fileInput.current?.click()}>📎 Atașează</button>
+          <input ref={fileInput} type="file" multiple hidden onChange={async (e) => {
+            const list = await Promise.all([...(e.target.files ?? [])].map(readFile));
+            setFiles((f) => [...f, ...list]); e.target.value = "";
+          }} />
           {start?.signatureHtml && (
             <label className="check sig-toggle"><input type="checkbox" checked={withSig}
               onChange={(e) => { setWithSig(e.target.checked); editor.current?.setSignature(e.target.checked ? start.signatureHtml : null); }} /> Semnătura</label>
           )}
         </div>
+        {(files.length > 0 || fwdAtt.length > 0) && (
+          <div className="att-list">
+            {fwdAtt.map((a) => (
+              <span key={`o${a.index}`} className={`att ${keep.includes(a.index) ? "" : "off"}`} title="Atașament din mailul redirecționat">
+                📎 {a.filename} <span className="muted">{formatSize(a.size)}</span>
+                <button type="button" className="ghost" title={keep.includes(a.index) ? "Scoate" : "Pune înapoi"}
+                  onClick={() => setKeep(keep.includes(a.index) ? keep.filter((x) => x !== a.index) : [...keep, a.index])}>{keep.includes(a.index) ? "✕" : "↺"}</button>
+              </span>
+            ))}
+            {files.map((f, i) => (
+              <span key={`n${i}`} className="att">📎 {f.filename} <span className="muted">{formatSize(f.size)}</span>
+                <button type="button" className="ghost" title="Scoate" onClick={() => setFiles(files.filter((_, j) => j !== i))}>✕</button></span>
+            ))}
+            {total > 20 * 1024 * 1024 && <span className="error">Atașamentele depășesc 20 MB.</span>}
+          </div>
+        )}
         {start ? (
-          <BodyEditor ref={editor} initialHtml={
+          <BodyEditor ref={editor} initialHtml={draft.html ?? (
             `<div id="raspuns">${draft.text ? textToHtml(draft.text) : "<br>"}</div>` +
             (start.signatureHtml && withSig ? `<div id="semnatura">${start.signatureHtml}</div>` : "") +
-            (start.quoteHtml ? `<br><div id="original">${start.quoteHtml}</div>` : "")} />
+            (start.quoteHtml ? `<br><div id="original">${start.quoteHtml}</div>` : ""))} />
         ) : <p className="muted">Se pregătește mesajul…</p>}
         {q && <p className="muted">Mailul original e în același corp, sub semnătură. Puteți șterge din el ce nu vreți să trimiteți.</p>}
         {err && <p className="error">{err}</p>}
         <div className="compose-actions">
-          <button className="primary" disabled={busy || !d.to || !start} onClick={async () => {
+          <button className="primary" disabled={busy || !d.to || !start || total > 20 * 1024 * 1024 || (later && !sendAt)} onClick={async () => {
             setBusy(true);
             try {
+              const html = editor.current!.html();
               const r = await api.send({
-                accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject,
-                text: editor.current!.text(), html: editor.current!.html(), inReplyTo: d.inReplyTo, withSignature: false,
+                accountId: d.accountId, to: d.to.replace(/[,\s]+$/, ""), cc: d.cc.replace(/[,\s]+$/, "") || undefined, subject: d.subject,
+                text: editor.current!.text(), html, inReplyTo: d.inReplyTo, withSignature: false,
+                attachments: files.map(({ filename, contentType, data }) => ({ filename, contentType, data })),
+                forwardFrom: q?.kind === "forward" && keep.length ? { messageId: q.message.id, indexes: keep } : undefined,
+                sendAt: later && sendAt ? new Date(sendAt).toISOString() : undefined,
               });
-              onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
+              const back: Draft = { ...d, html, files, keepAttachments: keep };
+              onClose(r.queued ? { text: "Ești offline. Mesajul pleacă automat când revine internetul.", draft: back }
+                : later ? { text: `Mesaj programat pentru ${new Date(sendAt).toLocaleString("ro-RO")}.`, draft: back }
+                : { text: "Mesaj trimis.", scheduledId: r.scheduledId, undoable: r.undoable, draft: back });
             } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
-          }}>Trimite</button>
+          }}>{later ? "Programează" : "Trimite"}</button>
+          <label className="check later"><input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} /> Trimite mai târziu</label>
+          {later && <input type="datetime-local" value={sendAt} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setSendAt(e.target.value)} />}
         </div>
       </div>
     </div>
@@ -151,6 +193,13 @@ export default function App() {
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [confirmTake, setConfirmTake] = useState(false);
   const [hasMore, setHasMore] = useState(false);
+  const [scheduled, setScheduled] = useState<Scheduled[]>([]);
+  const [showScheduled, setShowScheduled] = useState(false);
+  const loadScheduled = useCallback(() => api.scheduled().then(setScheduled).catch(() => {}), []);
+  // Advanced search: runs on the server, across all mailboxes you can see.
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filters, setFilters] = useState<SearchFilters>({});
+  const [results, setResults] = useState<(MessageRow & { folder_name: string; account_name: string })[] | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const openIdRef = useRef<number | null>(null);
   const loadedFolder = useRef<number | null>(null);
@@ -181,6 +230,13 @@ export default function App() {
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
   useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
   useEffect(() => setConfirmAll(false), [folderId]);
+  useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
+  const searching = search.trim().length >= 2 || !!(filters.from || filters.after || filters.before || filters.attachments || filters.unread);
+  useEffect(() => {
+    if (!logged || !searching) { setResults(null); return; }
+    const t = setTimeout(() => { api.search({ ...filters, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
+    return () => clearTimeout(t);
+  }, [logged, searching, search, filters]);
   useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
@@ -192,7 +248,7 @@ export default function App() {
 
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
   const account = accounts.find((a) => a.id === folder?.account_id);
-  const visible = messages.filter((m) =>
+  const visible: (MessageRow & { folder_name?: string; account_name?: string })[] = results ?? messages.filter((m) =>
     // The mail being read stays in the list even after it becomes read.
     (!onlyUnread || !m.is_read || m.id === open?.id) &&
     (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
@@ -293,6 +349,8 @@ export default function App() {
   };
   const newDraft = (over: Partial<Draft> = {}): Draft =>
     ({ accountId: account?.id ?? accounts[0]?.id, to: "", cc: "", subject: "", text: "", ...over });
+  // Answer from the mailbox the mail arrived in (it can still be changed in "De la").
+  const accountOf = (m: MessageFull) => accounts.find((a) => a.folders.some((f) => f.id === m.folder_id))?.id;
   const reply = (all: boolean) => {
     if (!open) return;
     setDraft(newDraft({
@@ -302,18 +360,35 @@ export default function App() {
       inReplyTo: open.message_id ?? undefined,
       replyToId: open.id,
       quote: { kind: "reply", message: open },
+      accountId: accountOf(open) ?? account?.id ?? accounts[0]?.id,
     }));
   };
   const forward = () => open && setDraft(newDraft({
     subject: open.subject.match(/^fw:/i) ? open.subject : `Fw: ${open.subject}`,
     quote: { kind: "forward", message: open },
+    accountId: accountOf(open) ?? account?.id ?? accounts[0]?.id,
   }));
 
   return (
     <div className={`app ${open ? "reading" : folderId ? "listing" : ""}`}>
       <header className="topbar">
         <button className="primary" onClick={() => setDraft(newDraft())}>✉ Mesaj nou</button>
-        <input className="search" placeholder="Caută" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <span className="search-wrap">
+          <input className="search" placeholder="Caută în toate conturile" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <button className={`ghost filt ${filtersOpen || Object.values(filters).some(Boolean) ? "on" : ""}`} title="Căutare avansată" onClick={() => setFiltersOpen(!filtersOpen)}>⚙</button>
+          {filtersOpen && (
+            <div className="filters">
+              <label>De la <input value={filters.from ?? ""} onChange={(e) => setFilters({ ...filters, from: e.target.value })} placeholder="nume sau adresă" /></label>
+              <label>Din data <input type="date" value={filters.after ?? ""} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
+              <label>Până la <input type="date" value={filters.before ?? ""} onChange={(e) => setFilters({ ...filters, before: e.target.value })} /></label>
+              <label>Cont <select value={filters.accountId ?? ""} onChange={(e) => setFilters({ ...filters, accountId: e.target.value ? Number(e.target.value) : undefined })}>
+                <option value="">Toate</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+              <label className="check"><input type="checkbox" checked={!!filters.attachments} onChange={(e) => setFilters({ ...filters, attachments: e.target.checked })} /> Cu atașamente</label>
+              <label className="check"><input type="checkbox" checked={!!filters.unread} onChange={(e) => setFilters({ ...filters, unread: e.target.checked })} /> Doar necitite</label>
+              <div className="row-btns"><button onClick={() => { setFilters({}); setSearch(""); }}>Șterge filtrele</button><button className="primary" onClick={() => setFiltersOpen(false)}>Gata</button></div>
+            </div>
+          )}
+        </span>
         {offline && <span className="offline">Offline</span>}
         <span className="user">{session.name}</span>
         {session.isAdmin && <button className="ghost" onClick={() => setAdminOpen(!adminOpen)}>⚙ Administrare</button>}
@@ -324,6 +399,18 @@ export default function App() {
 
       <nav className="folders">
         <div className="folders-head">
+          {scheduled.length > 0 && <button className="ghost sched-link" onClick={() => setShowScheduled(!showScheduled)}>🕒 De trimis ({scheduled.length})</button>}
+          {showScheduled && (
+            <div className="sched">
+              {scheduled.map((x) => (
+                <div key={x.id} className="sched-row">
+                  <div><b>{x.subject || "(fără subiect)"}</b><br /><span className="muted">către {x.to_addr} · {new Date(x.send_at).toLocaleString("ro-RO")}</span>
+                    {x.status === "failed" && <div className="error">Nu a plecat: {x.error}</div>}</div>
+                  <button onClick={async () => { await api.cancelScheduled(x.id).catch((e) => setToast((e as Error).message)); void loadScheduled(); }}>Anulează</button>
+                </div>
+              ))}
+            </div>
+          )}
           <button className={`ghost arrange ${arranging ? "on" : ""}`} onClick={() => setArranging(!arranging)} title="Aranjează conturile">{arranging ? "✓ Gata" : "⇅ Aranjează"}</button>
         </div>
         {accounts.map((a, i) => (
@@ -353,7 +440,7 @@ export default function App() {
       <section className="list">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</b>
+          <b>{results ? `Rezultate căutare (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</>}</b>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
         <div className={`bulk-bar ${selected.size ? "active" : ""}`}>
@@ -375,6 +462,7 @@ export default function App() {
             <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
             <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
+            {m.account_name && <div className="row-where">{m.account_name} · {m.folder_name}</div>}
             {m.claimed_by && <div className={`claim-tag ${m.claimed_by_me ? "mine" : ""}`}>✋ {m.claimed_by_me ? "Mă ocup eu" : `Se ocupă ${m.claimed_by}`}</div>}
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
             <span className="row-tools">
@@ -414,6 +502,14 @@ export default function App() {
               <button onClick={forward}>Redirecționează</button>
               <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
+            {!!open.body?.attachments?.length && (
+              <div className="att-list">
+                {open.body.attachments.map((a) => (
+                  <button key={a.index} className="att" title="Descarcă" onClick={() => void downloadAttachment(open.id, a.index, a.filename).catch((e) => setToast((e as Error).message))}>
+                    📎 {a.filename} <span className="muted">{formatSize(a.size)}</span></button>
+                ))}
+              </div>
+            )}
             {open.body?.html
               ? <MailFrame html={open.body.html} />
               : <pre className="body text">{open.body?.text ?? "Conținutul nu e disponibil offline."}</pre>}
@@ -422,7 +518,15 @@ export default function App() {
       </article>
 
       </>}
-      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
+      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(r) => {
+        setDraft(null);
+        if (!r) return;
+        void loadScheduled();
+        setToast(r.text, r.undoable && r.scheduledId ? async () => {
+          try { await api.cancelScheduled(r.scheduledId!); setToast("Trimiterea a fost anulată."); setDraft(r.draft); void loadScheduled(); }
+          catch (e) { setToast((e as Error).message); }
+        } : undefined);
+      }} />}
       {toast.text && <div className="toast">{toast.text}{toast.undo && <button className="undo" onClick={toast.undo}>Anulează</button>}</div>}
     </div>
   );

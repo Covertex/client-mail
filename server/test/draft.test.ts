@@ -18,7 +18,7 @@ function setup() {
   db.prepare("INSERT INTO user_accounts (user_id, account_id) VALUES (2, 1)").run();
   const draftReply = vi.fn(async (_db: DB, input: any) => `Bună ziua,\n\nPreț: ${input.notes}\n\n${input.userName}`);
   const sendMail = vi.fn();
-  const app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "Cât costă 500 mp?" }), draftReply, sendMail: sendMail as any });
+  const app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "Cât costă 500 mp?" }), draftReply, sendMail: sendMail as any, undoSeconds: 0 });
   const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "pw" } })).json().token;
   return { app, draftReply, sendMail, login };
 }

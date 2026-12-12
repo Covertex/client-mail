@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { applyCutoffsForUser, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { loadBody, syncAccount, type AccountRow } from "./sync.js";
+import { loadAttachments, loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
@@ -21,6 +21,8 @@ declare module "@fastify/jwt" {
 interface Opts {
   jwtSecret: string;
   loadBody?: typeof loadBody;
+  loadAttachments?: typeof loadAttachments;
+  undoSeconds?: number;
   sendMail?: typeof sendMail;
   syncAccount?: typeof syncAccount;
   draftReply?: typeof draftReply;
@@ -32,9 +34,11 @@ export function buildApp(db: DB, opts: Opts) {
   // Bodies can carry the original mail's pictures, so allow larger requests.
   const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024 });
   const getBody = opts.loadBody ?? loadBody;
+  const getAttachments = opts.loadAttachments ?? loadAttachments;
   const send = opts.sendMail ?? sendMail;
   const sync = opts.syncAccount ?? syncAccount;
   const draft = opts.draftReply ?? draftReply;
+  const outboxRunner = { flush: async () => {} };
   app.register(cors, { origin: true });
   app.register(jwt, { secret: opts.jwtSecret, sign: { expiresIn: "30d" } });
   app.setErrorHandler((err, _req, reply) => {
@@ -127,6 +131,81 @@ export function buildApp(db: DB, opts: Opts) {
       return { ...(meta as object), body, readBy: readers(db, id), claim: claimView(getClaim(db, id), req.user.id) };
     });
 
+    // Address book built from the mail the colleague can see: who wrote to us and
+    // whom we wrote to, most frequent first. Used for autocomplete in Către/Cc.
+    priv.get("/api/contacts", async (req) => {
+      const { q } = z.object({ q: z.string().max(100).default("") }).parse(req.query);
+      const ids = [...allowedAccounts(db, req.user.id)];
+      if (!ids.length) return [];
+      const like = `%${q.replace(/[%_]/g, "")}%`;
+      const rows = db.prepare(
+        `SELECT m.from_addr AS a, m.to_addr AS b FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE f.account_id IN (${ids.map(() => "?").join(",")}) AND (m.from_addr LIKE ? OR m.to_addr LIKE ?)
+         ORDER BY m.date DESC LIMIT 3000`
+      ).all(...ids, like, like) as { a: string | null; b: string | null }[];
+      const own = new Set((db.prepare("SELECT email FROM accounts").all() as { email: string }[]).map((r) => r.email.toLowerCase()));
+      const found = new Map<string, { name: string; email: string; n: number }>();
+      const ql = q.toLowerCase();
+      for (const r of rows)
+        for (const part of `${r.a ?? ""},${r.b ?? ""}`.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/)) {
+          const m = part.trim().match(/^"?([^"<]*?)"?\s*<([^>]+)>$/) ?? part.trim().match(/^()([^\s<>]+@[^\s<>]+)$/);
+          if (!m) continue;
+          const email = m[2].trim().toLowerCase();
+          const name = m[1].trim();
+          if (own.has(email) || /no-?reply|mailer-daemon/.test(email)) continue;
+          if (ql && !email.includes(ql) && !name.toLowerCase().includes(ql)) continue;
+          const c = found.get(email) ?? { name, email, n: 0 };
+          c.n++; if (!c.name && name) c.name = name;
+          found.set(email, c);
+        }
+      return [...found.values()].sort((x, y) => y.n - x.n).slice(0, 10).map(({ name, email }) => ({ name, email }));
+    });
+
+    // Advanced search across the mailboxes the colleague can see.
+    priv.get("/api/search", async (req) => {
+      const f = z.object({
+        q: z.string().max(200).default(""), from: z.string().max(200).default(""),
+        after: z.string().max(30).default(""), before: z.string().max(30).default(""),
+        attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
+      }).parse(req.query);
+      let ids = [...allowedAccounts(db, req.user.id)];
+      if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
+      if (!ids.length) return [];
+      const where = [`f.account_id IN (${ids.map(() => "?").join(",")})`, "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)"];
+      const args: unknown[] = [...ids, req.user.id];
+      for (const w of f.q.split(/\s+/).filter(Boolean)) {
+        where.push("(m.subject LIKE ? OR m.from_addr LIKE ? OR m.to_addr LIKE ? OR m.snippet LIKE ? OR m.body_text LIKE ?)");
+        const l = `%${w}%`; args.push(l, l, l, l, l);
+      }
+      if (f.from) { where.push("m.from_addr LIKE ?"); args.push(`%${f.from}%`); }
+      if (f.after) { where.push("m.date >= ?"); args.push(new Date(f.after).toISOString()); }
+      if (f.before) { where.push("m.date < ?"); args.push(new Date(new Date(f.before).getTime() + 86400000).toISOString()); }
+      if (f.attachments) where.push("m.has_attachments = 1");
+      if (f.unread) where.push("r.message_id IS NULL");
+      return db.prepare(
+        `SELECT m.id, m.subject, m.from_addr, m.to_addr, m.date, m.snippet, m.has_attachments, m.flagged,
+                CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END AS is_read, f.name AS folder_name, a.name AS account_name,
+                cu.display_name AS claimed_by, CASE WHEN c.user_id = ? THEN 1 ELSE 0 END AS claimed_by_me
+         FROM messages m JOIN folders f ON f.id = m.folder_id JOIN accounts a ON a.id = f.account_id
+         LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
+         LEFT JOIN claims c ON c.message_id = m.id LEFT JOIN users cu ON cu.id = c.user_id
+         WHERE ${where.join(" AND ")} ORDER BY m.date DESC LIMIT 200`
+      ).all(req.user.id, req.user.id, ...args);
+    });
+
+    // Download one attachment of a received mail.
+    priv.get("/api/messages/:id/attachments/:index", async (req, reply) => {
+      const { id, index } = z.object({ id: z.coerce.number(), index: z.coerce.number() }).parse(req.params);
+      const acc = messageAccount(db, id);
+      if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
+      const [a] = await getAttachments(db, id, [index]);
+      if (!a) return reply.code(404).send({ error: "Atașamentul nu există" });
+      return reply
+        .header("content-type", a.contentType || "application/octet-stream")
+        .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
+        .send(a.content);
+    });
+
     priv.post("/api/messages/read", async (req) => {
       const { ids, read } = z.object({ ids: z.array(z.number()).max(1000), read: z.boolean() }).parse(req.body);
       const allowed = allowedAccounts(db, req.user.id);
@@ -200,28 +279,83 @@ export function buildApp(db: DB, opts: Opts) {
       return { signatureHtml: sig ? signatureHtml(sig, sig.logo || undefined) : null, quoteHtml };
     });
 
-    priv.post("/api/send", async (req, reply) => {
-      const m = z
-        .object({
-          accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(),
-          text: z.string().default(""), html: z.string().max(25_000_000).optional(), inReplyTo: z.string().optional(),
-          withSignature: z.boolean().default(true),
-          quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional(),
-        })
-        .parse(req.body);
-      const allowed = allowedAccounts(db, req.user.id);
-      if (!allowed.has(m.accountId)) return forbidden(reply);
+    const sendSchema = z.object({
+      accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(),
+      text: z.string().default(""), html: z.string().max(25_000_000).optional(), inReplyTo: z.string().optional(),
+      withSignature: z.boolean().default(true),
+      quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional(),
+      // Files added by the colleague (base64), and attachments kept from a forwarded mail.
+      attachments: z.array(z.object({ filename: z.string().min(1).max(255), contentType: z.string().max(200), data: z.string() })).max(30).default([]),
+      forwardFrom: z.object({ messageId: z.number(), indexes: z.array(z.number()).max(100) }).optional(),
+      // Scheduled send ("Trimite mai târziu"); without it the mail waits a few seconds so it can be undone.
+      sendAt: z.string().datetime().optional(),
+    });
+    type SendInput = z.infer<typeof sendSchema>;
+    class HttpError extends Error { constructor(public status: number, msg: string) { super(msg); } }
+
+    // Checks access again at send time (access may change while a mail waits).
+    const deliver = async (userId: number, m: SendInput) => {
+      const allowed = allowedAccounts(db, userId);
+      if (!allowed.has(m.accountId)) throw new HttpError(403, "Acces interzis");
+      const files: { filename: string; contentType: string; content: Buffer }[] = m.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType || "application/octet-stream", content: Buffer.from(a.data, "base64") }));
+      if (m.forwardFrom) {
+        const fAcc = messageAccount(db, m.forwardFrom.messageId);
+        if (fAcc === undefined || !allowed.has(fAcc)) throw new HttpError(403, "Acces interzis");
+        if (m.forwardFrom.indexes.length)
+          files.push(...(await getAttachments(db, m.forwardFrom.messageId, m.forwardFrom.indexes)).map((a) => ({ filename: a.filename, contentType: a.contentType, content: a.content })));
+      }
       let quote = null;
       if (m.quote) {
         const qAcc = messageAccount(db, m.quote.messageId);
-        if (qAcc === undefined || !allowed.has(qAcc)) return forbidden(reply);
+        if (qAcc === undefined || !allowed.has(qAcc)) throw new HttpError(403, "Acces interzis");
         quote = await loadQuote(m.quote.messageId, m.quote.kind);
       }
-      const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(req.user.id) : null, quote);
+      const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(userId) : null, quote);
       const inl = inlineImages(built.html);
-      const body = { ...built, html: inl.html, attachments: [...built.attachments, ...inl.attachments] };
-      const info = await send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
-      return { ok: true, messageId: info.messageId };
+      const body = { ...built, html: inl.html, attachments: [...built.attachments, ...inl.attachments, ...files] };
+      return send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
+    };
+
+    // Sends what is due. Called every couple of seconds by the server.
+    outboxRunner.flush = async () => {
+      const due = db.prepare("SELECT id, user_id, payload FROM outbox WHERE status = 'waiting' AND send_at <= ? ORDER BY send_at LIMIT 20")
+        .all(new Date().toISOString()) as { id: number; user_id: number; payload: string }[];
+      for (const o of due) {
+        if (!db.prepare("UPDATE outbox SET status = 'sending' WHERE id = ? AND status = 'waiting'").run(o.id).changes) continue;
+        try { await deliver(o.user_id, sendSchema.parse(JSON.parse(o.payload))); db.prepare("DELETE FROM outbox WHERE id = ?").run(o.id); }
+        catch (e) { db.prepare("UPDATE outbox SET status = 'failed', error = ? WHERE id = ?").run(String((e as Error).message ?? e), o.id); }
+      }
+    };
+
+    const undoSeconds = opts.undoSeconds ?? 10;
+    priv.post("/api/send", async (req, reply) => {
+      const m = sendSchema.parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      if (!allowed.has(m.accountId)) return forbidden(reply);
+      for (const id of [m.quote?.messageId, m.forwardFrom?.messageId]) {
+        if (id === undefined) continue;
+        const acc = messageAccount(db, id);
+        if (acc === undefined || !allowed.has(acc)) return forbidden(reply);
+      }
+      if (m.attachments.reduce((n, a) => n + Math.floor(a.data.length * 0.75), 0) > 20 * 1024 * 1024) return reply.code(413).send({ error: "Atașamentele depășesc 20 MB" });
+      if (!m.sendAt && undoSeconds === 0) {
+        try { const info = await deliver(req.user.id, m); return { ok: true, messageId: info.messageId }; }
+        catch (e) { if (e instanceof HttpError) return reply.code(e.status).send({ error: e.message }); throw e; }
+      }
+      const sendAt = m.sendAt ? new Date(m.sendAt) : new Date(Date.now() + undoSeconds * 1000);
+      const r = db.prepare("INSERT INTO outbox (user_id, account_id, to_addr, subject, payload, send_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(req.user.id, m.accountId, m.to, m.subject, JSON.stringify(m), sendAt.toISOString());
+      return { ok: true, scheduledId: Number(r.lastInsertRowid), sendAt: sendAt.toISOString(), undoable: !m.sendAt };
+    });
+
+    // Mails waiting to go out: the few seconds of "Anulează" and scheduled sends.
+    priv.get("/api/scheduled", async (req) =>
+      db.prepare("SELECT id, account_id, to_addr, subject, send_at, status, error FROM outbox WHERE user_id = ? AND status IN ('waiting','failed') ORDER BY send_at").all(req.user.id));
+    priv.delete("/api/scheduled/:id", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const r = db.prepare("DELETE FROM outbox WHERE id = ? AND user_id = ? AND status IN ('waiting','failed')").run(id, req.user.id);
+      if (!r.changes) return reply.code(409).send({ error: "Mesajul a plecat deja" });
+      return { ok: true };
     });
 
     // ---- Administration: mailboxes, users and who sees what. Admins only. ----
@@ -345,5 +479,6 @@ export function buildApp(db: DB, opts: Opts) {
     });
   });
 
+  (app as any).flushOutbox = () => outboxRunner.flush();
   return app;
 }

@@ -14,7 +14,7 @@ describe("semnături", () => {
     db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola1", 4));
     db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('Office','office@x.ro','i','s','u','x')").run();
     const sendMail = vi.fn(async () => ({ messageId: "<m>" }));
-    const app = buildApp(db, { jwtSecret: "s", sendMail: sendMail as any, syncAccount: async () => {} });
+    const app = buildApp(db, { jwtSecret: "s", sendMail: sendMail as any, syncAccount: async () => {}, undoSeconds: 0 });
     const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "parola1" } })).json().token;
     const admin = await login("marius");
     await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: {

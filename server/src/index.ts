@@ -8,5 +8,8 @@ if (!secret) throw new Error("JWT_SECRET is not set");
 
 const app = buildApp(db, { jwtSecret: secret });
 startSyncLoop(db, Number(process.env.SYNC_INTERVAL_MS ?? 60_000));
+// Mails left "sending" by a restart go out again.
+db.prepare("UPDATE outbox SET status = 'waiting' WHERE status = 'sending'").run();
+setInterval(() => void (app as any).flushOutbox().catch(() => {}), 2000);
 await app.listen({ port: Number(process.env.PORT ?? 3000), host: process.env.HOST ?? "127.0.0.1" });
 console.log("client-mail server pornit");

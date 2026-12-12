@@ -6,7 +6,7 @@ import { imapClient, type AccountRow } from "./sync.js";
 export async function sendMail(
   db: DB,
   accountId: number,
-  mail: { to: string; cc?: string; subject: string; html?: string; text?: string; inReplyTo?: string; attachments?: { filename: string; content: Buffer; contentType: string; cid: string }[] }
+  mail: { to: string; cc?: string; subject: string; html?: string; text?: string; inReplyTo?: string; attachments?: { filename: string; content: Buffer; contentType: string; cid?: string }[] }
 ) {
   const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(accountId) as AccountRow | undefined;
   if (!acc) throw new Error("account not found");

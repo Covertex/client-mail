@@ -13,7 +13,7 @@ beforeEach(() => {
   process.env.MAIL_SECRET_KEY = "test";
   db = openDb(":memory:");
   db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola1", 4));
-  app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "x" }), sendMail: async () => ({ messageId: "<m>" }) as any, syncAccount: async () => {} });
+  app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "x" }), sendMail: async () => ({ messageId: "<m>" }) as any, syncAccount: async () => {}, undoSeconds: 0 });
 });
 
 async function setupMailboxes(admin: string) {

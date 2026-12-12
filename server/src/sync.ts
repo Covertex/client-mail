@@ -111,16 +111,15 @@ export async function syncAccount(db: DB, acc: AccountRow) {
 
 // Body is fetched on demand and cached, so the server stays small.
 // Opening it uses BODY.PEEK, so the shared \Seen flag on the server is not changed.
-export async function loadBody(db: DB, messageId: number) {
-  const row = db
-    .prepare(
-      `SELECT m.uid, m.body_html, m.body_text, f.path, f.account_id FROM messages m
-       JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`
-    )
-    .get(messageId) as { uid: number; body_html: string | null; body_text: string | null; path: string; account_id: number } | undefined;
-  if (!row) return null;
-  if (row.body_html !== null || row.body_text !== null) return { html: row.body_html, text: row.body_text };
+export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
+export interface Body { html: string | null; text: string | null; attachments?: AttachmentInfo[] }
 
+// Downloads and parses the full message from the mail server.
+async function fetchParsed(db: DB, messageId: number) {
+  const row = db
+    .prepare(`SELECT m.uid, f.path, f.account_id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`)
+    .get(messageId) as { uid: number; path: string; account_id: number } | undefined;
+  if (!row) return null;
   const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(row.account_id) as AccountRow;
   const client = imapClient(acc);
   await client.connect();
@@ -129,18 +128,46 @@ export async function loadBody(db: DB, messageId: number) {
     try {
       const msg = await client.fetchOne(String(row.uid), { source: true }, { uid: true });
       if (!msg || !msg.source) return null;
-      const parsed = await simpleParser(msg.source);
-      const html = parsed.html || null;
-      const text = parsed.text ?? null;
-      const snippet = (text ?? "").replace(/\s+/g, " ").slice(0, 200);
-      db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ? WHERE id = ?").run(html, text, snippet, messageId);
-      return { html, text };
+      return await simpleParser(msg.source);
     } finally {
       lock.release();
     }
   } finally {
     await client.logout().catch(() => {});
   }
+}
+
+// Real attachments only: pictures embedded in the text (cid:) are shown in the body.
+const realAttachments = (parsed: Awaited<ReturnType<typeof simpleParser>>) =>
+  parsed.attachments.map((a, i) => ({ a, i })).filter(({ a }) => !a.related);
+const infoOf = (parsed: Awaited<ReturnType<typeof simpleParser>>): AttachmentInfo[] =>
+  realAttachments(parsed).map(({ a, i }) => ({ index: i, filename: a.filename || `atasament-${i + 1}`, contentType: a.contentType, size: a.size }));
+
+export async function loadBody(db: DB, messageId: number): Promise<Body | null> {
+  const row = db.prepare("SELECT body_html, body_text, attachments, has_attachments FROM messages WHERE id = ?")
+    .get(messageId) as { body_html: string | null; body_text: string | null; attachments: string | null; has_attachments: number } | undefined;
+  if (!row) return null;
+  const cached = row.body_html !== null || row.body_text !== null;
+  if (cached && (row.attachments !== null || !row.has_attachments))
+    return { html: row.body_html, text: row.body_text, attachments: row.attachments ? JSON.parse(row.attachments) : [] };
+  const parsed = await fetchParsed(db, messageId);
+  if (!parsed) return null;
+  const html = parsed.html || null;
+  const text = parsed.text ?? null;
+  const attachments = infoOf(parsed);
+  const snippet = (text ?? "").replace(/\s+/g, " ").slice(0, 200);
+  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ? WHERE id = ?")
+    .run(html, text, snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, messageId);
+  return { html, text, attachments };
+}
+
+// Attachment files, fetched from the mail server when needed (download, forward).
+export async function loadAttachments(db: DB, messageId: number, indexes?: number[]) {
+  const parsed = await fetchParsed(db, messageId);
+  if (!parsed) return [];
+  return realAttachments(parsed)
+    .filter(({ i }) => !indexes || indexes.includes(i))
+    .map(({ a, i }) => ({ index: i, filename: a.filename || `atasament-${i + 1}`, contentType: a.contentType, content: a.content }));
 }
 
 export function startSyncLoop(db: DB, intervalMs = 60_000) {
