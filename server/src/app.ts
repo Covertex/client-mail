@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { listMessages, markRead, markUnread, readers, unreadCounts } from "./readstate.js";
+import { listMessages, markRead, markUnread, readers, setHidden, unreadCounts } from "./readstate.js";
 import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -83,7 +83,13 @@ export function buildApp(db: DB, opts: Opts) {
 
     priv.get("/api/accounts", async (req) => {
       const allowed = allowedAccounts(db, req.user.id);
-      const accounts = (db.prepare("SELECT id, name, email, last_sync_at, last_error FROM accounts ORDER BY name").all() as any[]).filter((a) => allowed.has(a.id));
+      const accounts = (db
+        .prepare(
+          `SELECT a.id, a.name, a.email, a.last_sync_at, a.last_error FROM accounts a
+           LEFT JOIN user_account_order o ON o.account_id = a.id AND o.user_id = ?
+           ORDER BY o.position IS NULL, o.position, a.name`
+        )
+        .all(req.user.id) as any[]).filter((a) => allowed.has(a.id));
       const folders = db.prepare("SELECT id, account_id, path, name, special_use FROM folders").all() as any[];
       const unread = new Map(unreadCounts(db, req.user.id).map((r) => [r.folder_id, r.unread]));
       return accounts.map((a) => ({
@@ -119,6 +125,29 @@ export function buildApp(db: DB, opts: Opts) {
         return acc !== undefined && allowed.has(acc);
       });
       (read ? markRead : markUnread)(db, req.user.id, ok);
+      return { ok: true };
+    });
+
+    // Sidebar order of mailboxes, saved per colleague.
+    priv.put("/api/me/account-order", async (req) => {
+      const { ids } = z.object({ ids: z.array(z.number()).max(500) }).parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      db.transaction(() => {
+        db.prepare("DELETE FROM user_account_order WHERE user_id = ?").run(req.user.id);
+        const ins = db.prepare("INSERT INTO user_account_order (user_id, account_id, position) VALUES (?, ?, ?)");
+        ids.filter((id) => allowed.has(id)).forEach((id, i) => ins.run(req.user.id, id, i));
+      })();
+      return { ok: true };
+    });
+
+    // "Delete for me": hide (or restore) messages for this colleague only.
+    priv.post("/api/messages/hide", async (req) => {
+      const { ids, hidden } = z.object({ ids: z.array(z.number()).max(1000), hidden: z.boolean() }).parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      setHidden(db, req.user.id, ids.filter((id) => {
+        const acc = messageAccount(db, id);
+        return acc !== undefined && allowed.has(acc);
+      }), hidden);
       return { ok: true };
     });
 

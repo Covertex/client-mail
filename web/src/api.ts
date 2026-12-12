@@ -54,6 +54,9 @@ export const api = {
   messages: (folderId: number) => cached<MessageRow[]>(`folder:${folderId}`, `/api/folders/${folderId}/messages?limit=200`),
   message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
+  // "Delete for me": hidden only for this colleague, never deleted on the mail server.
+  hide: (ids: number[], hidden: boolean) => queued("/api/messages/hide", { ids, hidden }),
+  setAccountOrder: (ids: number[]) => call("/api/me/account-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean; signature: Signature | null }>("/api/me"),
   // Returns a draft for the compose window. Never sends.
   draft: (d: { accountId: number; messageId?: number; notes: string }) =>

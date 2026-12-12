@@ -1,0 +1,52 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import bcrypt from "bcryptjs";
+import { openDb, type DB } from "../src/db.js";
+import { buildApp } from "../src/app.js";
+
+let db: DB;
+let app: ReturnType<typeof buildApp>;
+const h = (t: string) => ({ authorization: `Bearer ${t}` });
+const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "pw" } })).json().token as string;
+
+beforeEach(() => {
+  process.env.MAIL_SECRET_KEY = "test";
+  db = openDb(":memory:");
+  const hash = bcrypt.hashSync("pw", 4);
+  db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1), ('ana','Ana',?,0)").run(hash, hash);
+  db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('A','a@x.ro','i','s','u','x'), ('B','b@x.ro','i','s','u','x'), ('C','c@x.ro','i','s','u','x')").run();
+  db.prepare("INSERT INTO folders (account_id,path,name,special_use) VALUES (1,'INBOX','Inbox','\\Inbox')").run();
+  db.prepare("INSERT INTO messages (folder_id,uid,subject,date) VALUES (1,1,'Reclamă','2026-12-01'), (1,2,'Comandă','2026-12-02')").run();
+  db.prepare("INSERT INTO user_accounts (user_id, account_id) VALUES (2,1), (2,2)").run();
+  app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "x" }) });
+});
+
+describe("preferințe personale", () => {
+  it("ordinea conturilor e salvată pentru fiecare utilizator", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    const names = async (t: string) => (await app.inject({ url: "/api/accounts", headers: h(t) })).json().map((a: any) => a.name);
+    expect(await names(marius)).toEqual(["A", "B", "C"]);
+    await app.inject({ method: "PUT", url: "/api/me/account-order", headers: h(marius), payload: { ids: [3, 1, 2] } });
+    expect(await names(marius)).toEqual(["C", "A", "B"]);
+    expect(await names(ana)).toEqual(["A", "B"]);
+    // Ana cannot use the order call to see a mailbox she has no access to.
+    await app.inject({ method: "PUT", url: "/api/me/account-order", headers: h(ana), payload: { ids: [3, 2, 1] } });
+    expect(await names(ana)).toEqual(["B", "A"]);
+  });
+
+  it("ștergerea pentru mine ascunde mailul doar mie, fără să-l atingă pe server", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    const subjects = async (t: string) => (await app.inject({ url: "/api/folders/1/messages", headers: h(t) })).json().map((m: any) => m.subject);
+    const unread = async (t: string) => (await app.inject({ url: "/api/accounts", headers: h(t) })).json()[0].folders[0].unread;
+    await app.inject({ method: "POST", url: "/api/messages/hide", headers: h(marius), payload: { ids: [1], hidden: true } });
+    expect(await subjects(marius)).toEqual(["Comandă"]);
+    expect(await unread(marius)).toBe(1);
+    expect(await subjects(ana)).toEqual(["Comandă", "Reclamă"]);
+    expect(await unread(ana)).toBe(2);
+    expect((db.prepare("SELECT COUNT(*) AS c FROM messages").get() as { c: number }).c).toBe(2);
+    // Undo
+    await app.inject({ method: "POST", url: "/api/messages/hide", headers: h(marius), payload: { ids: [1], hidden: false } });
+    expect(await subjects(marius)).toEqual(["Comandă", "Reclamă"]);
+  });
+});

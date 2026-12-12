@@ -105,7 +105,10 @@ export default function App() {
   const [open, setOpen] = useState<MessageFull | null>(null);
   const [offline, setOffline] = useState(false);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToastState] = useState<{ text: string; undo?: () => void }>({ text: "" });
+  const setToast = (text: string, undo?: () => void) => setToastState({ text, undo });
+  const [arranging, setArranging] = useState(false);
+  const [dragId, setDragId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
@@ -129,7 +132,7 @@ export default function App() {
     const t = setInterval(() => { void flushOutbox(); void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); }, 30_000);
     return () => clearInterval(t);
   }, [logged, loadAccounts, loadMessages]);
-  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); } }, [toast]);
+  useEffect(() => { if (toast.text) { const t = setTimeout(() => setToast(""), toast.undo ? 8000 : 4000); return () => clearTimeout(t); } }, [toast]);
 
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
   const account = accounts.find((a) => a.id === folder?.account_id);
@@ -148,6 +151,27 @@ export default function App() {
       void loadAccounts();
     }
   };
+  // Each colleague arranges the mailboxes in their own order.
+  const saveOrder = (list: Account[]) => { setAccounts(list); void api.setAccountOrder(list.map((a) => a.id)).catch(() => {}); };
+  const moveAccount = (id: number, toIndex: number) => {
+    const list = accounts.filter((a) => a.id !== id);
+    list.splice(Math.max(0, Math.min(toIndex, list.length)), 0, accounts.find((a) => a.id === id)!);
+    saveOrder(list);
+  };
+  const deleteForMe = async (m: { id: number }) => {
+    const removed = messages.find((x) => x.id === m.id);
+    await api.hide([m.id], true);
+    setMessages((ms) => ms.filter((x) => x.id !== m.id));
+    if (open?.id === m.id) setOpen(null);
+    void loadAccounts();
+    setToast("Mesaj șters doar pentru dumneavoastră. Colegii îl văd în continuare.", async () => {
+      await api.hide([m.id], false);
+      if (removed) setMessages((ms) => [...ms, removed].sort((a, b) => b.date.localeCompare(a.date)));
+      void loadAccounts();
+      setToast("");
+    });
+  };
+
   const toggleRead = async (m: MessageRow) => {
     await api.setRead([m.id], !m.is_read);
     setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
@@ -183,9 +207,23 @@ export default function App() {
       {adminOpen ? <Admin onClose={() => { setAdminOpen(false); void loadAccounts(); }} /> : <>
 
       <nav className="folders">
-        {accounts.map((a) => (
-          <div key={a.id} className="account">
-            <div className="account-name" title={a.last_error ?? a.email}>{a.name}{a.last_error && " ⚠"}</div>
+        <div className="folders-head">
+          <button className={`ghost arrange ${arranging ? "on" : ""}`} onClick={() => setArranging(!arranging)} title="Aranjează conturile">{arranging ? "✓ Gata" : "⇅ Aranjează"}</button>
+        </div>
+        {accounts.map((a, i) => (
+          <div key={a.id} className={`account ${dragId === a.id ? "dragging" : ""}`}
+            draggable onDragStart={() => setDragId(a.id)} onDragEnd={() => setDragId(null)}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => { e.preventDefault(); if (dragId !== null && dragId !== a.id) moveAccount(dragId, i); setDragId(null); }}>
+            <div className="account-name" title={a.last_error ?? a.email}>
+              <span className="grip" aria-hidden>⋮⋮</span>{a.name}{a.last_error && " ⚠"}
+              {arranging && (
+                <span className="order-btns">
+                  <button className="ghost" disabled={i === 0} onClick={() => moveAccount(a.id, i - 1)} aria-label="Mută sus">↑</button>
+                  <button className="ghost" disabled={i === accounts.length - 1} onClick={() => moveAccount(a.id, i + 1)} aria-label="Mută jos">↓</button>
+                </span>
+              )}
+            </div>
             {[...a.folders].sort((x, y) => FOLDER_ORDER.indexOf(x.special_use ?? "") - FOLDER_ORDER.indexOf(y.special_use ?? "")).map((f) => (
               <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => setFolderId(f.id)}>
                 <span>{FOLDER_LABELS[f.special_use ?? ""] ?? f.name}</span>
@@ -207,7 +245,10 @@ export default function App() {
             <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
-            <button className="ghost mark" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "○" : "●"}</button>
+            <span className="row-tools">
+              <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
+              <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "○" : "●"}</button>
+            </span>
           </div>
         ))}
         {!visible.length && <p className="empty">Niciun mesaj.</p>}
@@ -228,6 +269,7 @@ export default function App() {
               <button onClick={() => reply(false)}>Răspunde</button>
               <button onClick={() => reply(true)}>Răspunde tuturor</button>
               <button onClick={() => open && setDraft(newDraft({ subject: `Fw: ${open.subject}`, text: `\n\n--- Mesaj redirecționat ---\n${open.body?.text ?? ""}` }))}>Redirecționează</button>
+              <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             {open.body?.html
               ? <iframe className="body" sandbox="allow-popups" srcDoc={DOMPurify.sanitize(open.body.html)} title="mesaj" />
@@ -238,7 +280,7 @@ export default function App() {
 
       </>}
       {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
-      {toast && <div className="toast">{toast}</div>}
+      {toast.text && <div className="toast">{toast.text}{toast.undo && <button className="undo" onClick={toast.undo}>Anulează</button>}</div>}
     </div>
   );
 }

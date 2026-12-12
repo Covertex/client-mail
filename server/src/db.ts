@@ -71,6 +71,23 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL
 );
 
+-- Each colleague's own order of mailboxes in the sidebar.
+CREATE TABLE IF NOT EXISTS user_account_order (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (user_id, account_id)
+);
+
+-- "Delete for me": hides a message for one colleague only. The mailbox on the
+-- mail server and the other colleagues' view are untouched.
+CREATE TABLE IF NOT EXISTS hidden (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  hidden_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, message_id)
+);
+
 -- The core feature: read state per colleague, independent of the IMAP \\Seen flag.
 CREATE TABLE IF NOT EXISTS reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -20,9 +20,10 @@ export function unreadCounts(db: DB, userId: number) {
        JOIN messages m ON m.folder_id = f.id
        LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
        WHERE r.message_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)
        GROUP BY f.id`
     )
-    .all(userId) as { folder_id: number; unread: number }[];
+    .all(userId, userId) as { folder_id: number; unread: number }[];
 }
 
 export function listMessages(db: DB, userId: number, folderId: number, limit = 50, before?: string) {
@@ -34,10 +35,11 @@ export function listMessages(db: DB, userId: number, folderId: number, limit = 5
        FROM messages m
        LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
        WHERE m.folder_id = ? AND (? IS NULL OR m.date < ?)
+         AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)
        ORDER BY m.date DESC
        LIMIT ?`
     )
-    .all(userId, folderId, before ?? null, before ?? null, limit);
+    .all(userId, folderId, before ?? null, before ?? null, userId, limit);
 }
 
 // Who on the team has already read a message (shown in the reading pane).
@@ -48,4 +50,11 @@ export function readers(db: DB, messageId: number) {
        WHERE r.message_id = ? ORDER BY r.read_at`
     )
     .all(messageId);
+}
+
+export function setHidden(db: DB, userId: number, messageIds: number[], hidden: boolean) {
+  const stmt = hidden
+    ? db.prepare("INSERT OR IGNORE INTO hidden (user_id, message_id) VALUES (?, ?)")
+    : db.prepare("DELETE FROM hidden WHERE user_id = ? AND message_id = ?");
+  db.transaction(() => messageIds.forEach((id) => stmt.run(userId, id)))();
 }

@@ -50,6 +50,9 @@ reads.get("ana")!.set(3, new Date(now - 4 * H).toISOString()).set(5, new Date(no
 reads.get("george")!.set(9, new Date(now - 2 * H).toISOString());
 
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 120));
+const orders = new Map<string, number[]>();
+const hiddenBy = new Map<string, Set<number>>();
+const myHidden = () => { const k = current ?? ""; if (!hiddenBy.has(k)) hiddenBy.set(k, new Set()); return hiddenBy.get(k)!; };
 const mine = () => { const k = current ?? ""; if (!reads.has(k)) reads.set(k, new Map()); return reads.get(k)!; };
 const ok = <T>(data: T) => delay({ data, offline: false });
 
@@ -67,14 +70,18 @@ export const api = {
     if (!u) throw new Error(`Utilizatori în demo: ${users.map((x) => x.username).join(", ")} (orice parolă).`);
     return delay({ token: u.username, name: u.display_name, isAdmin: u.is_admin });
   },
-  accounts: () => ok<Account[]>(accounts.filter((a) => allowed().has(a.id)).sort((a, b) => a.name.localeCompare(b.name)).map((a) => ({
+  accounts: () => ok<Account[]>(accounts.filter((a) => allowed().has(a.id)).sort((a, b) => {
+    const o = orders.get(current ?? "") ?? [];
+    const ia = o.indexOf(a.id), ib = o.indexOf(b.id);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.name.localeCompare(b.name);
+  }).map((a) => ({
     ...a, last_error: null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
-      ...f, unread: msgs.filter((m) => m.folder_id === f.id && !mine().has(m.id)).length,
+      ...f, unread: msgs.filter((m) => m.folder_id === f.id && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
   }))),
   messages: (folderId: number) => ok<MessageRow[]>(
-    msgs.filter((m) => m.folder_id === folderId).sort((a, b) => b.date.localeCompare(a.date))
+    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id)).sort((a, b) => b.date.localeCompare(a.date))
       .map(({ body: _b, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0 }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
@@ -84,6 +91,11 @@ export const api = {
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
     return ok<MessageFull>({ ...m, body: { html: null, text: m.body }, readBy });
   },
+  async hide(ids: number[], hidden: boolean) {
+    ids.forEach((id) => (hidden ? myHidden().add(id) : myHidden().delete(id)));
+    return delay({ queued: false });
+  },
+  async setAccountOrder(ids: number[]) { orders.set(current ?? "", ids); return delay({ ok: true }); },
   async setRead(ids: number[], read: boolean) {
     ids.forEach((id) => (read ? mine().set(id, new Date().toISOString()) : mine().delete(id)));
     return delay({ queued: false });
