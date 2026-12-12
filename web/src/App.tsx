@@ -381,13 +381,16 @@ export default function App() {
   };
   const deleteForMe = async (m: { id: number }) => {
     const removed = messages.find((x) => x.id === m.id);
+    const removedRes = results?.find((x) => x.id === m.id);
     await api.hide([m.id], true);
     setMessages((ms) => ms.filter((x) => x.id !== m.id));
+    setResults((rs) => rs && rs.filter((x) => x.id !== m.id));
     if (open?.id === m.id) setOpen(null);
     void loadAccounts();
     setToast("Mesaj șters doar pentru dumneavoastră. Colegii îl văd în continuare.", async () => {
       await api.hide([m.id], false);
       if (removed) setMessages((ms) => [...ms, removed].sort((a, b) => b.date.localeCompare(a.date)));
+      if (removedRes) setResults((rs) => rs && [...rs, removedRes].sort((a, b) => b.date.localeCompare(a.date)));
       void loadAccounts();
       setToast("");
     });
@@ -482,14 +485,18 @@ export default function App() {
   const bulkDelete = async () => {
     const ids = [...selected];
     const removed = messages.filter((x) => selected.has(x.id));
+    const removedRes = results?.filter((x) => selected.has(x.id)) ?? [];
     await api.hide(ids, true);
     setMessages((ms) => ms.filter((x) => !selected.has(x.id)));
+    // Search results and views (flagged, categories) list mail too: drop it there as well.
+    setResults((rs) => rs && rs.filter((x) => !selected.has(x.id)));
     if (open && selected.has(open.id)) setOpen(null);
     setSelected(new Set());
     void loadAccounts();
     setToast(`${ids.length} ${ids.length === 1 ? "mesaj șters" : "mesaje șterse"} doar pentru dumneavoastră. Colegii le văd în continuare.`, async () => {
       await api.hide(ids, false);
       setMessages((ms) => [...ms, ...removed].sort((a, b) => b.date.localeCompare(a.date)));
+      setResults((rs) => rs && [...rs, ...removedRes].sort((a, b) => b.date.localeCompare(a.date)));
       void loadAccounts();
       setToast("");
     });
