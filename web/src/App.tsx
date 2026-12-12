@@ -712,7 +712,7 @@ export default function App() {
             <span className="row-tools">
               <button className={`ghost ${m.flagged ? "flag" : ""}`} title={m.flagged ? "Scoate stegulețul" : "Pune steguleț"} onClick={(e) => { e.stopPropagation(); void mark([m.id], { flagged: !m.flagged }); }}>⚑</button>
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
-              <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "○" : "●"}</button>
+              <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "✉" : "✓"}</button>
             </span>
           </div>
         ))}
