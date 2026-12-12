@@ -53,7 +53,13 @@ export const api = {
   messages: (folderId: number) => cached<MessageRow[]>(`folder:${folderId}`, `/api/folders/${folderId}/messages?limit=200`),
   message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
+  me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean }>("/api/me"),
+  // Returns a draft for the compose window. Never sends.
+  draft: (d: { accountId: number; messageId?: number; notes: string }) =>
+    call<{ text: string }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
   admin: {
+    ai: () => call<{ configured: boolean; keyHint: string | null; model: string }>("/api/admin/ai"),
+    setAiKey: (apiKey: string | null) => call("/api/admin/ai", { method: "PUT", body: JSON.stringify({ apiKey }) }),
     overview: () => call<{ accounts: AdminAccount[]; users: AdminUser[] }>("/api/admin/overview"),
     saveAccount: (a: AccountInput, id?: number) =>
       call(id ? `/api/admin/accounts/${id}` : "/api/admin/accounts", { method: id ? "PUT" : "POST", body: JSON.stringify(a) }),

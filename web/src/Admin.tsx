@@ -90,6 +90,30 @@ function DeleteButton({ onConfirm }: { onConfirm: () => Promise<void> }) {
     : <button onClick={() => setArmed(true)}>Șterge</button>;
 }
 
+function AiSettings() {
+  const [info, setInfo] = useState<{ configured: boolean; keyHint: string | null; model: string } | null>(null);
+  const [key, setKey] = useState(""); const [err, setErr] = useState("");
+  const load = () => api.admin.ai().then(setInfo).catch((e) => setErr(e.message));
+  useEffect(() => { void load(); }, []);
+  if (!info) return null;
+  return (
+    <section>
+      <div className="sec-head"><h3>Asistent AI (ciorne de răspuns)</h3></div>
+      <p className="muted">
+        {info.configured ? `Activ, cheie API ${info.keyHint}, model ${info.model}.` : "Inactiv. Adăugați o cheie API Anthropic ca să apară butonul ✨ Asistent la scrierea mailurilor."}
+      </p>
+      <form className="form" onSubmit={async (e) => { e.preventDefault(); try { await api.admin.setAiKey(key); setKey(""); await load(); } catch (x) { setErr((x as Error).message); } }}>
+        <label>Cheie API <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" autoComplete="off" /></label>
+        <div className="row-btns">
+          {info.configured && <button type="button" onClick={async () => { await api.admin.setAiKey(null); await load(); }}>Dezactivează</button>}
+          <button className="primary" disabled={!key.trim()}>Salvează cheia</button>
+        </div>
+        {err && <p className="error">{err}</p>}
+      </form>
+    </section>
+  );
+}
+
 export default function Admin({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<{ accounts: AdminAccount[]; users: AdminUser[] } | null>(null);
   const [editAcc, setEditAcc] = useState<AdminAccount | "new" | null>(null);
@@ -150,6 +174,8 @@ export default function Admin({ onClose }: { onClose: () => void }) {
         </table>
         {err && <p className="error">{err}</p>}
       </section>
+
+      <AiSettings />
     </div>
   );
 }

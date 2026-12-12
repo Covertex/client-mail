@@ -29,15 +29,38 @@ function Login({ onDone }: { onDone: () => void }) {
       <input placeholder="Utilizator" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
       <input placeholder="Parolă" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" />
       <button type="submit">Intră</button>
-      {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b> (administrator, vede tot), <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el. Ca Marius, din Administrare alegeți ce conturi vede fiecare.</p>}
+      {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b> (administrator, vede tot), <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el. Ca Marius, din Administrare alegeți ce conturi vede fiecare. La Răspunde, încercați ✨ Asistent (în demo e simulat; în aplicația reală scrie Claude).</p>}
       {err && <p className="error">{err}</p>}
     </form>
   );
 }
 
-interface Draft { accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string }
+interface Draft { accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string; replyToId?: number; quote?: string }
 
-function Compose({ accounts, draft, onClose }: { accounts: Account[]; draft: Draft; onClose: (sent: string | null) => void }) {
+// AI helper: the colleague writes price and notes, the assistant writes a draft
+// into the message box. Sending stays a manual click on "Trimite".
+function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => void }) {
+  const [notes, setNotes] = useState(""); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  return (
+    <div className="assistant">
+      <b>✨ Asistent</b>
+      <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)}
+        placeholder={draft.replyToId ? "ex: preț 12 lei/mp + TVA, livrare în 3 zile, transport gratuit peste 500 mp" : "ex: email către client cu oferta pentru folie 0,5 mm, 12 lei/mp + TVA"} />
+      <div className="row-btns">
+        {err && <span className="error">{err}</span>}
+        <button disabled={busy || !notes.trim()} onClick={async () => {
+          setBusy(true); setErr("");
+          try { onText((await api.draft({ accountId: draft.accountId, messageId: draft.replyToId, notes })).text); }
+          catch (x) { setErr((x as Error).message); }
+          setBusy(false);
+        }}>{busy ? "Se scrie…" : "Scrie ciorna"}</button>
+      </div>
+      <p className="muted">Ciorna apare mai jos. O citiți, o corectați și apăsați Trimite. Asistentul nu trimite nimic singur.</p>
+    </div>
+  );
+}
+
+function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; onClose: (sent: string | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setD({ ...d, [k]: k === "accountId" ? Number(e.target.value) : e.target.value });
@@ -49,13 +72,14 @@ function Compose({ accounts, draft, onClose }: { accounts: Account[]; draft: Dra
         <label>Către <input value={d.to} onChange={upd("to")} /></label>
         <label>Cc <input value={d.cc} onChange={upd("cc")} /></label>
         <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
+        {aiEnabled && <Assistant draft={d} onText={(t) => setD((cur) => ({ ...cur, text: t + (cur.quote ?? "") }))} />}
         <textarea value={d.text} onChange={upd("text")} rows={14} />
         {err && <p className="error">{err}</p>}
         <div className="compose-actions">
           <button disabled={busy || !d.to} onClick={async () => {
             setBusy(true);
             try {
-              const r = await api.send({ ...d, cc: d.cc || undefined });
+              const r = await api.send({ accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject, text: d.text, inReplyTo: d.inReplyTo });
               onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
             } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
           }}>Trimite</button>
@@ -77,6 +101,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [aiEnabled, setAiEnabled] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
@@ -88,6 +113,7 @@ export default function App() {
   }, [folderId]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
+  useEffect(() => { if (logged) void api.me().then((m) => setAiEnabled(m.aiEnabled)).catch(() => {}); }, [logged, adminOpen]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
@@ -120,14 +146,19 @@ export default function App() {
   };
   const newDraft = (over: Partial<Draft> = {}): Draft =>
     ({ accountId: account?.id ?? accounts[0]?.id, to: "", cc: "", subject: "", text: "", ...over });
-  const reply = (all: boolean) => open && setDraft(newDraft({
-    to: open.from_addr,
-    cc: all ? open.to_addr : "",
-    subject: open.subject.match(/^re:/i) ? open.subject : `Re: ${open.subject}`,
-    text: `\n\n--- ${senderName(open.from_addr)} a scris pe ${new Date(open.date).toLocaleString("ro-RO")}:\n` +
-      (open.body?.text ?? "").split("\n").map((l) => `> ${l}`).join("\n"),
-    inReplyTo: open.message_id ?? undefined,
-  }));
+  const reply = (all: boolean) => {
+    if (!open) return;
+    const quote = `\n\n--- ${senderName(open.from_addr)} a scris pe ${new Date(open.date).toLocaleString("ro-RO")}:\n` +
+      (open.body?.text ?? "").split("\n").map((l) => `> ${l}`).join("\n");
+    setDraft(newDraft({
+      to: open.from_addr,
+      cc: all ? open.to_addr : "",
+      subject: open.subject.match(/^re:/i) ? open.subject : `Re: ${open.subject}`,
+      text: quote, quote,
+      inReplyTo: open.message_id ?? undefined,
+      replyToId: open.id,
+    }));
+  };
 
   return (
     <div className={`app ${open ? "reading" : folderId ? "listing" : ""}`}>
@@ -197,7 +228,7 @@ export default function App() {
       </article>
 
       </>}
-      {draft && <Compose accounts={accounts} draft={draft} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
+      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

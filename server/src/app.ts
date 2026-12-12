@@ -9,6 +9,7 @@ import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
+import { draftReply, getApiKey, setApiKey, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -21,6 +22,7 @@ interface Opts {
   loadBody?: typeof loadBody;
   sendMail?: typeof sendMail;
   syncAccount?: typeof syncAccount;
+  draftReply?: typeof draftReply;
 }
 
 export function buildApp(db: DB, opts: Opts) {
@@ -28,6 +30,7 @@ export function buildApp(db: DB, opts: Opts) {
   const getBody = opts.loadBody ?? loadBody;
   const send = opts.sendMail ?? sendMail;
   const sync = opts.syncAccount ?? syncAccount;
+  const draft = opts.draftReply ?? draftReply;
   app.register(cors, { origin: true });
   app.register(jwt, { secret: opts.jwtSecret, sign: { expiresIn: "30d" } });
   app.setErrorHandler((err, _req, reply) => {
@@ -54,7 +57,25 @@ export function buildApp(db: DB, opts: Opts) {
       if (!db.prepare("SELECT 1 FROM users WHERE id = ?").get(req.user.id)) throw Object.assign(new Error("Cont șters"), { statusCode: 401 });
     });
 
-    priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id) }));
+    priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id), aiEnabled: !!getApiKey(db) }));
+
+    // AI draft: returns text for the compose window. It never sends mail.
+    priv.post("/api/draft", async (req, reply) => {
+      const d = z.object({ accountId: z.number(), messageId: z.number().optional(), notes: z.string().min(1).max(5000) }).parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      if (!allowed.has(d.accountId)) return forbidden(reply);
+      const acc = db.prepare("SELECT name, email FROM accounts WHERE id = ?").get(d.accountId) as { name: string; email: string };
+      let original;
+      if (d.messageId !== undefined) {
+        const mAcc = messageAccount(db, d.messageId);
+        if (mAcc === undefined || !allowed.has(mAcc)) return forbidden(reply);
+        const m = db.prepare("SELECT from_addr, subject, date FROM messages WHERE id = ?").get(d.messageId) as { from_addr: string; subject: string; date: string };
+        const body = await getBody(db, d.messageId);
+        const text = body?.text ?? (body?.html ?? "").replace(/<[^>]+>/g, " ");
+        original = { from: m.from_addr, subject: m.subject, date: m.date, text };
+      }
+      return { text: await draft(db, { userName: req.user.name, fromAccount: acc, original, notes: d.notes }) };
+    });
 
     priv.get("/api/accounts", async (req) => {
       const allowed = allowedAccounts(db, req.user.id);
@@ -110,6 +131,16 @@ export function buildApp(db: DB, opts: Opts) {
     priv.register(async (adm) => {
       adm.addHook("onRequest", async (req: FastifyRequest) => {
         if (!isAdmin(db, req.user.id)) throw Object.assign(new Error("Doar administratorul are acces"), { statusCode: 403 });
+      });
+
+      adm.get("/api/admin/ai", async () => {
+        const key = getApiKey(db);
+        return { configured: !!key, keyHint: key ? `…${key.slice(-4)}` : null, model: DRAFT_MODEL };
+      });
+      adm.put("/api/admin/ai", async (req) => {
+        const { apiKey } = z.object({ apiKey: z.string().nullable() }).parse(req.body);
+        setApiKey(db, apiKey?.trim() || null);
+        return { ok: true };
       });
 
       adm.get("/api/admin/overview", async () => ({

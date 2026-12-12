@@ -94,7 +94,33 @@ export const api = {
     return delay({ queued: false });
   },
 };
+let demoAiKey: string | null = "demo";
+(api as any).me = () => delay({ name: me()?.display_name ?? "", isAdmin: !!me()?.is_admin, aiEnabled: !!demoAiKey });
+// Simulated assistant for the demo: the real app asks Claude on the server.
+(api as any).draft = async (d: { accountId: number; messageId?: number; notes: string }) => {
+  const m = msgs.find((x) => x.id === d.messageId);
+  const acc = accounts.find((a) => a.id === d.accountId);
+  const first = m ? m.from_addr.replace(/<.*>/, "").trim().split(" ")[0] : "";
+  const points = d.notes.split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean);
+  const text = [
+    `Bună ziua${first && !/[@.]/.test(first) ? `, ${first}` : ""},`,
+    "",
+    m ? `Vă mulțumim pentru mesajul privind „${m.subject}”.` : "Vă scriem în legătură cu solicitarea dumneavoastră.",
+    "",
+    points.length > 1 ? `Vă transmitem detaliile:\n${points.map((x) => `- ${x[0].toUpperCase()}${x.slice(1)}`).join("\n")}` : `${points[0][0].toUpperCase()}${points[0].slice(1)}.`,
+    "",
+    "Rămânem la dispoziție pentru orice informații suplimentare.",
+    "",
+    "Cu stimă,",
+    me()?.display_name ?? "",
+    acc?.name ?? "",
+  ].join("\n");
+  await new Promise((r) => setTimeout(r, 900));
+  return { text };
+};
 (api as any).admin = {
+  ai: () => delay({ configured: !!demoAiKey, keyHint: demoAiKey ? "…demo" : null, model: "claude-opus-5-5" }),
+  setAiKey: async (k: string | null) => { demoAiKey = k; return delay({}); },
   overview: () => delay({
     accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null })),
     users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds] })),

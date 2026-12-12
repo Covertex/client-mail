@@ -65,6 +65,12 @@ CREATE TABLE IF NOT EXISTS user_accounts (
   PRIMARY KEY (user_id, account_id)
 );
 
+-- Server settings set from the admin panel (secret values are stored encrypted).
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
 -- The core feature: read state per colleague, independent of the IMAP \\Seen flag.
 CREATE TABLE IF NOT EXISTS reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

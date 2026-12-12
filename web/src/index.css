@@ -97,3 +97,5 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
   .row-btns { justify-content: flex-start; }
 }
 .danger { background: #c50f1f; color: #fff; border-color: #c50f1f; }
+.assistant { border: 1px solid #c7d9ee; background: #f3f8fd; border-radius: 6px; padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.assistant .muted { margin: 0; }

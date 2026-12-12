@@ -27,3 +27,10 @@ npm run dev   # http://localhost:5173, cererile /api merg la serverul de pe port
 ```
 
 Pe telefon: deschideți adresa aplicației în browser și alegeți „Adaugă pe ecranul principal”.
+
+## Asistent AI (ciorne de răspuns)
+
+În fereastra de scriere, „✨ Asistent” primește indicațiile colegului (preț, termene etc.) și scrie o ciornă
+cu Claude (`claude-opus-5-5`, configurabil cu `DRAFT_MODEL`). Ciorna ajunge doar în căsuța de text:
+**serverul nu trimite niciodată un mail fără ca un coleg să apese Trimite.**
+Cheia API Anthropic se pune din aplicație (Administrare → Asistent AI) și se păstrează criptată pe server.
