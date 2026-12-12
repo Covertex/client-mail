@@ -256,6 +256,7 @@ export default function App() {
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [searchTick, setSearchTick] = useState(0);
+  const [hideAlerts, setHideAlerts] = useState("");
   const [newFolder, setNewFolder] = useState<{ accountId: number; name: string } | null>(null);
   const [push, setPush] = useState<"on" | "off" | "blocked" | "unsupported">("off");
   useEffect(() => { if (!DEMO) void pushState().then(setPush).catch(() => {}); }, []);
@@ -510,7 +511,20 @@ export default function App() {
         <button className="ghost" onClick={() => { session.clear(); setAdminOpen(false); setAccounts([]); setFolderId(null); setMessages([]); setOpen(null); setLogged(false); }}>Ieșire</button>
       </header>
 
-      {adminOpen ? <Admin onClose={() => { setAdminOpen(false); void loadAccounts(); }} /> : <>
+      {/* Administrators see mailbox errors right away, without opening Administrare. */}
+      {session.isAdmin && !adminOpen && (() => {
+        const bad = accounts.filter((a) => a.last_error);
+        const key = bad.map((a) => `${a.id}:${a.last_error}`).join("|");
+        if (!bad.length || hideAlerts === key) return null;
+        return (
+          <div className="admin-alert">
+            <span>⚠ {bad.length === 1 ? "Un cont are probleme" : `${bad.length} conturi au probleme`}: {bad.map((a) => <span key={a.id}><b>{a.name}</b> ({(a.last_error ?? "").slice(0, 160)}) </span>)}</span>
+            <button onClick={() => setAdminOpen(true)}>Detalii</button>
+            <button className="ghost" title="Ascunde până apare altă eroare" onClick={() => setHideAlerts(key)}>✕</button>
+          </div>
+        );
+      })()}
+            {adminOpen ? <Admin onClose={() => { setAdminOpen(false); void loadAccounts(); }} /> : <>
 
       <nav className="folders">
         <div className="folders-head">

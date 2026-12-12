@@ -72,6 +72,9 @@ export async function syncAccount(db: DB, acc: AccountRow) {
       // skip Gmail's "All mail"/"Important"/"Starred" and non-selectable parents.
       const own = !special && !box.flags?.has("\\Noselect") && !box.flags?.has("\\NonExistent");
       if (!own && (!special || !WANTED.has(special))) continue;
+      // Gmail can show labels whose names start with a backslash (e.g. "\\rootfs",
+      // left by old imports) but refuses to open them: skip them quietly.
+      if (box.path.includes("\\")) { db.prepare("DELETE FROM folders WHERE account_id = ? AND path = ?").run(acc.id, box.path); continue; }
 
       db.prepare(
         `INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)

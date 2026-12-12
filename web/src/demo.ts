@@ -96,7 +96,7 @@ export const api = {
     const ia = o.indexOf(a.id), ib = o.indexOf(b.id);
     return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.name.localeCompare(b.name);
   }).map((a) => ({
-    ...a, last_error: null,
+    ...a, last_error: me()?.is_admin && a.id === 3 ? demoErr : null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
       ...f, unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
@@ -311,5 +311,7 @@ let demoAiKey: string | null = "demo";
 };
 const rules: Rule[] = [];
 const templates: Template[] = [{ id: 1, name: "Ofertă folie PVC", author: "Marius", html: "Bună ziua,<br><br>Vă mulțumim pentru interes. Prețul pentru folia PVC transparentă 0,5 mm este <b>[preț] lei/mp + TVA</b>, cu livrare în [termen] zile lucrătoare.<br><br>Cu stimă," }];
+let demoErr: string | null = "Exemplu de eroare: parola contului a fost schimbată (Invalid credentials)";
+void ((v: string | null) => (demoErr = v));
 let demoCutoffs: { account_id: number; before: string }[] = [];
 export async function flushOutbox() { return 0; }
