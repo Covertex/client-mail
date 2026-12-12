@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { listMessages, markRead, markUnread, readers, setHidden, unreadCounts } from "./readstate.js";
+import { claim, getClaim, type Claim, listMessages, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -25,6 +25,8 @@ interface Opts {
   syncAccount?: typeof syncAccount;
   draftReply?: typeof draftReply;
 }
+
+const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
 
 export function buildApp(db: DB, opts: Opts) {
   const app = Fastify({ logger: false });
@@ -114,7 +116,7 @@ export function buildApp(db: DB, opts: Opts) {
       const meta = db.prepare("SELECT id, folder_id, subject, from_addr, to_addr, date, has_attachments, message_id FROM messages WHERE id = ?").get(id);
       const body = await getBody(db, id);
       markRead(db, req.user.id, [id]);
-      return { ...(meta as object), body, readBy: readers(db, id) };
+      return { ...(meta as object), body, readBy: readers(db, id), claim: claimView(getClaim(db, id), req.user.id) };
     });
 
     priv.post("/api/messages/read", async (req) => {
@@ -126,6 +128,25 @@ export function buildApp(db: DB, opts: Opts) {
       });
       (read ? markRead : markUnread)(db, req.user.id, ok);
       return { ok: true };
+    });
+
+    // "Mă ocup eu": take charge of a message, or let it go.
+    priv.post("/api/messages/:id/claim", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const { takeOver } = z.object({ takeOver: z.boolean().default(false) }).parse(req.body ?? {});
+      const acc = messageAccount(db, id);
+      if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
+      const r = claim(db, req.user.id, id, takeOver);
+      if (!r.ok) return reply.code(409).send({ error: `Se ocupă deja ${r.claim!.display_name}`, claim: r.claim });
+      return { claim: claimView(r.claim, req.user.id) };
+    });
+
+    priv.delete("/api/messages/:id/claim", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const acc = messageAccount(db, id);
+      if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
+      if (!release(db, req.user.id, id, isAdmin(db, req.user.id))) return reply.code(403).send({ error: "Doar cine l-a preluat (sau un administrator) îl poate elibera" });
+      return { claim: null };
     });
 
     // Sidebar order of mailboxes, saved per colleague.

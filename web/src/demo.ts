@@ -57,6 +57,9 @@ reads.get("george")!.set(9, new Date(now - 2 * H).toISOString());
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 120));
 const orders = new Map<string, number[]>();
 const hiddenBy = new Map<string, Set<number>>();
+// "Mă ocup eu" in the demo: Ana has already taken the samples request.
+const claims = new Map<number, { user: string; at: string }>([[5, { user: "ana", at: new Date(now - 40 * 60_000).toISOString().slice(0, 19).replace("T", " ") }]]);
+const claimOf = (id: number) => { const c = claims.get(id); if (!c) return null; return { name: users.find((u) => u.username === c.user)!.display_name, at: c.at, mine: c.user === current }; };
 const myHidden = () => { const k = current ?? ""; if (!hiddenBy.has(k)) hiddenBy.set(k, new Set()); return hiddenBy.get(k)!; };
 const mine = () => { const k = current ?? ""; if (!reads.has(k)) reads.set(k, new Map()); return reads.get(k)!; };
 const ok = <T>(data: T) => delay({ data, offline: false });
@@ -87,15 +90,22 @@ export const api = {
   }))),
   messages: (folderId: number) => ok<MessageRow[]>(
     msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id)).sort((a, b) => b.date.localeCompare(a.date))
-      .map(({ body: _b, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0 }))),
+      .map(({ body: _b, html: _h, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0 }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());
     const readBy = users.filter((u) => reads.get(u.username)?.has(id))
       .map((u) => ({ display_name: u.display_name, read_at: reads.get(u.username)!.get(id)! }))
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
-    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body }, readBy });
+    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body }, readBy, claim: claimOf(id) });
   },
+  async claim(id: number, takeOver = false) {
+    const c = claims.get(id);
+    if (c && c.user !== current && !takeOver) throw new Error(`Se ocupă deja ${claimOf(id)!.name}`);
+    claims.set(id, { user: current!, at: new Date().toISOString().slice(0, 19).replace("T", " ") });
+    return delay({ claim: claimOf(id) });
+  },
+  async release(id: number) { claims.delete(id); return delay({ claim: null }); },
   async hide(ids: number[], hidden: boolean) {
     ids.forEach((id) => (hidden ? myHidden().add(id) : myHidden().delete(id)));
     return delay({ queued: false });

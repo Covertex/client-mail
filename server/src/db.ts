@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS hidden (
   PRIMARY KEY (user_id, message_id)
 );
 
+-- "Mă ocup eu": one colleague takes charge of a message; everyone sees who.
+CREATE TABLE IF NOT EXISTS claims (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  claimed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- The core feature: read state per colleague, independent of the IMAP \\Seen flag.
 CREATE TABLE IF NOT EXISTS reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

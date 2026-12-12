@@ -141,6 +141,7 @@ export default function App() {
   const [dragId, setDragId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [confirmTake, setConfirmTake] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [signature, setSignature] = useState<Signature | null>(null);
@@ -156,6 +157,7 @@ export default function App() {
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
+  useEffect(() => setConfirmTake(false), [open?.id]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
@@ -167,7 +169,8 @@ export default function App() {
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
   const account = accounts.find((a) => a.id === folder?.account_id);
   const visible = messages.filter((m) =>
-    (!onlyUnread || !m.is_read) &&
+    // The mail being read stays in the list even after it becomes read.
+    (!onlyUnread || !m.is_read || m.id === open?.id) &&
     (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
 
   if (!logged) return <Login onDone={() => setLogged(true)} />;
@@ -187,6 +190,16 @@ export default function App() {
     const list = accounts.filter((a) => a.id !== id);
     list.splice(Math.max(0, Math.min(toIndex, list.length)), 0, accounts.find((a) => a.id === id)!);
     saveOrder(list);
+  };
+  // "Mă ocup eu": show colleagues who is handling a mail.
+  const setClaim = async (takeOver: boolean, releaseIt = false) => {
+    if (!open) return;
+    try {
+      const r = releaseIt ? await api.release(open.id) : await api.claim(open.id, takeOver);
+      setOpen({ ...open, claim: r.claim });
+      setMessages((ms) => ms.map((x) => (x.id === open.id ? { ...x, claimed_by: r.claim?.name ?? null, claimed_by_me: r.claim?.mine ? 1 : 0 } : x)));
+      setConfirmTake(false);
+    } catch (e) { setToast((e as Error).message); void api.message(open.id).then((r) => setOpen(r.data)).catch(() => {}); }
   };
   const deleteForMe = async (m: { id: number }) => {
     const removed = messages.find((x) => x.id === m.id);
@@ -276,6 +289,7 @@ export default function App() {
           <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""}`} onClick={() => openMessage(m)}>
             <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
+            {m.claimed_by && <div className={`claim-tag ${m.claimed_by_me ? "mine" : ""}`}>✋ {m.claimed_by_me ? "Mă ocup eu" : `Se ocupă ${m.claimed_by}`}</div>}
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
             <span className="row-tools">
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
@@ -296,6 +310,16 @@ export default function App() {
               <div>Către: {open.to_addr}</div>
               <div>{new Date(open.date).toLocaleString("ro-RO")}</div>
               <div className="readby">Citit de: {open.readBy.map((r) => r.display_name).join(", ") || "nimeni"}</div>
+            </div>
+            <div className={`claim-bar ${open.claim ? (open.claim.mine ? "mine" : "other") : ""}`}>
+              {!open.claim && <><span>Nu s-a ocupat nimeni încă de acest mail.</span><button className="primary" onClick={() => void setClaim(false)}>✋ Mă ocup eu</button></>}
+              {open.claim?.mine && <><span>✋ <b>Vă ocupați dumneavoastră</b> de acest mail (din {new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")}). Colegii văd asta.</span><button onClick={() => void setClaim(false, true)}>Renunț</button></>}
+              {open.claim && !open.claim.mine && <>
+                <span>✋ <b>Se ocupă {open.claim.name}</b> (din {new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")}).</span>
+                {confirmTake
+                  ? <button className="danger" onClick={() => void setClaim(true)}>Sigur preiau de la {open.claim.name}?</button>
+                  : <button onClick={() => setConfirmTake(true)}>Preiau eu</button>}
+              </>}
             </div>
             <div className="actions">
               <button onClick={() => reply(false)}>Răspunde</button>

@@ -4,8 +4,10 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 
 export interface Folder { id: number; account_id: number; name: string; special_use: string | null; unread: number }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
-export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number }
-export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null } | null; readBy: { display_name: string; read_at: string }[] }
+export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null }
+// "Mă ocup eu": who on the team is handling a message.
+export interface Claim { name: string; at: string; mine: boolean }
 
 export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_error: string | null }
 export interface Signature { name: string; title: string; company: string; phone: string; address: string; website: string; logo: string }
@@ -56,6 +58,8 @@ export const api = {
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
   // "Delete for me": hidden only for this colleague, never deleted on the mail server.
   hide: (ids: number[], hidden: boolean) => queued("/api/messages/hide", { ids, hidden }),
+  claim: (id: number, takeOver = false) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "POST", body: JSON.stringify({ takeOver }) }),
+  release: (id: number) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "DELETE", body: "{}" }),
   setAccountOrder: (ids: number[]) => call("/api/me/account-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean; signature: Signature | null }>("/api/me"),
   // Returns a draft for the compose window. Never sends.

@@ -49,4 +49,21 @@ describe("preferințe personale", () => {
     await app.inject({ method: "POST", url: "/api/messages/hide", headers: h(marius), payload: { ids: [1], hidden: false } });
     expect(await subjects(marius)).toEqual(["Comandă", "Reclamă"]);
   });
+
+  it("„Mă ocup eu” e vizibil colegilor și nu poate fi luat din greșeală", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    const r1 = await app.inject({ method: "POST", url: "/api/messages/2/claim", headers: h(ana), payload: {} });
+    expect(r1.json().claim).toMatchObject({ name: "Ana", mine: true });
+    const list = (await app.inject({ url: "/api/folders/1/messages", headers: h(marius) })).json();
+    expect(list.find((m: any) => m.id === 2).claimed_by).toBe("Ana");
+    expect((await app.inject({ url: "/api/messages/2", headers: h(marius) })).json().claim).toMatchObject({ name: "Ana", mine: false });
+    // Marius gets a warning first, and takes over only when he confirms.
+    expect((await app.inject({ method: "POST", url: "/api/messages/2/claim", headers: h(marius), payload: {} })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: "/api/messages/2/claim", headers: h(marius), payload: { takeOver: true } })).json().claim.name).toBe("Marius");
+    // Ana cannot release a claim that is not hers; Marius can.
+    expect((await app.inject({ method: "DELETE", url: "/api/messages/2/claim", headers: h(ana) })).statusCode).toBe(403);
+    expect((await app.inject({ method: "DELETE", url: "/api/messages/2/claim", headers: h(marius) })).statusCode).toBe(200);
+    expect((await app.inject({ url: "/api/folders/1/messages", headers: h(ana) })).json().find((m: any) => m.id === 2).claimed_by).toBeNull();
+  });
 });
