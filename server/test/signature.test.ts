@@ -11,18 +11,18 @@ describe("semnături", () => {
   it("fiecare utilizator trimite cu semnătura lui, cu logo inline", async () => {
     process.env.MAIL_SECRET_KEY = "test";
     const db = openDb(":memory:");
-    db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola1", 4));
+    db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola12", 4));
     db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('Office','office@x.ro','i','s','u','x')").run();
     const sendMail = vi.fn(async () => ({ messageId: "<m>" }));
     const app = buildApp(db, { jwtSecret: "s", sendMail: sendMail as any, syncAccount: async () => {}, undoSeconds: 0 });
-    const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "parola1" } })).json().token;
+    const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "parola12" } })).json().token;
     const admin = await login("marius");
     await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: {
-      username: "ana", display_name: "Ana", password: "parola1", accountIds: [1],
+      username: "ana", display_name: "Ana", password: "parola12", accountIds: [1],
       signature: { name: "Ana Pop", title: "Vânzări", company: "Covertex SRL", phone: "0722 000 000", address: "Calea Aradului 48, Timișoara", website: "covertex.ro", logo: PNG },
     } });
     await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: {
-      username: "ion", display_name: "Ion", password: "parola1", accountIds: [1], signature: { name: "Ion Ionescu", phone: "0733 111 111" },
+      username: "ion", display_name: "Ion", password: "parola12", accountIds: [1], signature: { name: "Ion Ionescu", phone: "0733 111 111" },
     } });
     const ana = await login("ana");
     const ion = await login("ion");
@@ -53,9 +53,9 @@ describe("semnături", () => {
   it("refuză un logo care nu e imagine", async () => {
     process.env.MAIL_SECRET_KEY = "test";
     const db = openDb(":memory:");
-    db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola1", 4));
+    db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola12", 4));
     const app = buildApp(db, { jwtSecret: "s" });
-    const t = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "marius", password: "parola1" } })).json().token;
+    const t = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "marius", password: "parola12" } })).json().token;
     const r = await app.inject({ method: "PUT", url: "/api/admin/users/1", headers: h(t), payload: { username: "marius", display_name: "Marius", is_admin: true, signature: { logo: "data:text/html;base64,PHNjcmlwdD4=" } } });
     expect(r.statusCode).toBe(400);
   });
@@ -84,12 +84,12 @@ describe("semnătura pe cont + utilizator", () => {
     process.env.MAIL_SECRET_KEY = "test";
     const db = openDb(":memory:");
     db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin, signature) VALUES ('marius','Marius',?,1,?)")
-      .run(bcrypt.hashSync("parola1", 4), JSON.stringify({ name: "Marius", phone: "0700" }));
+      .run(bcrypt.hashSync("parola12", 4), JSON.stringify({ name: "Marius", phone: "0700" }));
     db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('Office','office@x.ro','i','s','u','x')").run();
     db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('Folie','folie@x.ro','i','s','u2','x')").run();
     const sendMail = vi.fn(async () => ({ messageId: "<m>" }));
     const app = buildApp(db, { jwtSecret: "s", sendMail: sendMail as any, syncAccount: async () => {}, undoSeconds: 0 });
-    const t = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "marius", password: "parola1" } })).json().token;
+    const t = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "marius", password: "parola12" } })).json().token;
     const base = { name: "Office", email: "office@x.ro", imap_host: "i", imap_port: 993, smtp_host: "s", smtp_port: 465 };
     await app.inject({ method: "PUT", url: "/api/admin/accounts/1", headers: h(t), payload: { ...base, signature: { company: "Covertex SRL", address: "Timișoara", website: "covertex.ro", logo: PNG, legal: "CUI RO123 https://covertex.ro/gdpr" } } });
     await app.inject({ method: "PUT", url: "/api/admin/accounts/2", headers: h(t), payload: { ...base, name: "Folie", email: "folie@x.ro", signature: { company: "Folie PVC", address: "", website: "foliepvctransparenta.ro", logo: "", legal: "" } } });

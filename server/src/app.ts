@@ -1,6 +1,5 @@
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import jwt from "@fastify/jwt";
-import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
@@ -11,11 +10,12 @@ import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
 import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
+import { FailureLimiter, RateLimiter, isPushEndpoint } from "./limits.js";
 import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
-    user: { id: number; name: string };
+    user: { id: number; name: string; v?: number };
   }
 }
 
@@ -29,13 +29,20 @@ interface Opts {
   sendMail?: typeof sendMail;
   syncAccount?: typeof syncAccount;
   draftReply?: typeof draftReply;
+  /** Origins allowed to call the API from another site (none by default: the app is served from the same address). */
+  corsOrigins?: string[];
 }
+
+// Same cost for a wrong user name as for a wrong password, so names can't be guessed by timing.
+const DUMMY_HASH = bcrypt.hashSync("nu-exista-acest-utilizator", 12);
+export const BCRYPT_ROUNDS = 12;
 
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
 
 export function buildApp(db: DB, opts: Opts) {
   // Bodies can carry the original mail's pictures, so allow larger requests.
-  const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024 });
+  // trustProxy: requests come through Caddy on the same machine, which passes on the real address.
+  const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024, trustProxy: "127.0.0.1" });
   const getBody = opts.loadBody ?? loadBody;
   const getAttachments = opts.loadAttachments ?? loadAttachments;
   const move = opts.moveMessages ?? moveMessages;
@@ -44,21 +51,47 @@ export function buildApp(db: DB, opts: Opts) {
   const sync = opts.syncAccount ?? syncAccount;
   const draft = opts.draftReply ?? draftReply;
   const outboxRunner = { flush: async () => {} };
-  app.register(cors, { origin: true });
+  if (opts.corsOrigins?.length) {
+    app.addHook("onRequest", async (req, reply) => {
+      const o = req.headers.origin;
+      if (o && opts.corsOrigins!.includes(o)) reply.header("access-control-allow-origin", o).header("vary", "origin")
+        .header("access-control-allow-headers", "authorization, content-type").header("access-control-allow-methods", "GET, POST, PUT, DELETE");
+      if (req.method === "OPTIONS") return reply.code(204).send();
+    });
+  }
+  // API answers are never cached by browsers or proxies, and are not shown inside other sites.
+  app.addHook("onSend", async (_req, reply) => {
+    reply.header("cache-control", "no-store").header("x-content-type-options", "nosniff").header("x-frame-options", "DENY");
+  });
   app.register(jwt, { secret: opts.jwtSecret, sign: { expiresIn: "30d" } });
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: "Date invalide" });
     const code = (err as { statusCode?: number }).statusCode ?? 500;
+    // Unexpected errors go to the server log; the browser gets a plain message without internals.
+    if (code >= 500) { console.error(err); return reply.code(code).send({ error: "Eroare pe server. Încercați din nou." }); }
     reply.code(code).send({ error: (err as Error).message });
   });
 
+  // 8 wrong passwords for one user name, or 30 from one address, lock further tries for 15 minutes.
+  const byName = new FailureLimiter(8, 15 * 60_000);
+  const byIp = new FailureLimiter(30, 15 * 60_000);
   app.post("/api/login", async (req, reply) => {
-    const { username, password } = z.object({ username: z.string(), password: z.string() }).parse(req.body);
-    const u = db.prepare("SELECT * FROM users WHERE username = ?").get(username.trim().toLowerCase()) as
-      | { id: number; display_name: string; password_hash: string; is_admin: number }
+    const { username, password } = z.object({ username: z.string().max(100), password: z.string().max(200) }).parse(req.body);
+    const name = username.trim().toLowerCase();
+    if (byName.blocked(name) || byIp.blocked(req.ip))
+      return reply.code(429).send({ error: "Prea multe încercări greșite. Încercați din nou peste 15 minute." });
+    const u = db.prepare("SELECT * FROM users WHERE username = ?").get(name) as
+      | { id: number; display_name: string; password_hash: string; is_admin: number; token_version: number }
       | undefined;
-    if (!u || !bcrypt.compareSync(password, u.password_hash)) return reply.code(401).send({ error: "Date de autentificare greșite" });
-    return { token: app.jwt.sign({ id: u.id, name: u.display_name }), name: u.display_name, isAdmin: !!u.is_admin };
+    const ok = await bcrypt.compare(password, u?.password_hash ?? DUMMY_HASH);
+    if (!u || !ok) {
+      byName.fail(name); byIp.fail(req.ip);
+      // One line per failure, read by fail2ban on the server (the name is cleaned so it can't fake a line).
+      console.warn(`login esuat: utilizator="${name.slice(0, 40).replace(/[^a-z0-9._@-]/g, "?")}" ip=${req.ip}`);
+      return reply.code(401).send({ error: "Date de autentificare greșite" });
+    }
+    byName.reset(name);
+    return { token: app.jwt.sign({ id: u.id, name: u.display_name, v: u.token_version }), name: u.display_name, isAdmin: !!u.is_admin };
   });
 
   const forbidden = (reply: FastifyReply) => reply.code(403).send({ error: "Nu aveți acces la acest cont de mail" });
@@ -66,8 +99,11 @@ export function buildApp(db: DB, opts: Opts) {
   app.register(async (priv) => {
     priv.addHook("onRequest", async (req) => {
       await req.jwtVerify();
-      // Deleted users lose access immediately, even with a valid token.
-      if (!db.prepare("SELECT 1 FROM users WHERE id = ?").get(req.user.id)) throw Object.assign(new Error("Cont șters"), { statusCode: 401 });
+      // Deleted users lose access immediately, even with a valid token, and so do
+      // logins made before the last password change.
+      const u = db.prepare("SELECT token_version FROM users WHERE id = ?").get(req.user.id) as { token_version: number } | undefined;
+      if (!u) throw Object.assign(new Error("Cont șters"), { statusCode: 401 });
+      if ((req.user.v ?? 0) !== u.token_version) throw Object.assign(new Error("Sesiune expirată. Intrați din nou."), { statusCode: 401 });
     });
 
     const userSignature = (id: number) =>
@@ -80,7 +116,9 @@ export function buildApp(db: DB, opts: Opts) {
     priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id), aiEnabled: !!getApiKey(db), signature: userSignature(req.user.id) }));
 
     // AI draft: returns text for the compose window. It never sends mail.
+    const aiLimit = new RateLimiter(60, 60 * 60_000);
     priv.post("/api/draft", async (req, reply) => {
+      if (!aiLimit.take(String(req.user.id))) return reply.code(429).send({ error: "Prea multe ciorne într-o oră. Încercați puțin mai târziu." });
       const d = z.object({ accountId: z.number(), messageId: z.number().optional(), notes: z.string().min(1).max(5000) }).parse(req.body);
       const allowed = allowedAccounts(db, req.user.id);
       if (!allowed.has(d.accountId)) return forbidden(reply);
@@ -233,8 +271,9 @@ export function buildApp(db: DB, opts: Opts) {
 
     // New-mail notifications on this device.
     priv.get("/api/push/key", async () => ({ publicKey: vapidKeys(db).publicKey }));
-    priv.post("/api/push/subscribe", async (req) => {
+    priv.post("/api/push/subscribe", async (req, reply) => {
       const sub = z.object({ endpoint: z.string().url().max(2000), keys: z.object({ p256dh: z.string().max(500), auth: z.string().max(500) }) }).parse(req.body);
+      if (!isPushEndpoint(sub.endpoint)) return reply.code(400).send({ error: "Adresă de notificări nepermisă" });
       saveSubscription(db, req.user.id, sub);
       return { ok: true };
     });
@@ -271,6 +310,8 @@ export function buildApp(db: DB, opts: Opts) {
       return reply
         .header("content-type", a.contentType || "application/octet-stream")
         .header("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(a.filename)}`)
+        // Even if opened directly, a downloaded file can never run as part of the app.
+        .header("content-security-policy", "sandbox; default-src 'none'")
         .send(a.content);
     });
 
@@ -556,11 +597,11 @@ export function buildApp(db: DB, opts: Opts) {
       });
 
       adm.post("/api/admin/users", async (req, reply) => {
-        const u = userBody.extend({ password: z.string().min(6) }).parse(req.body);
+        const u = userBody.extend({ password: z.string().min(8) }).parse(req.body);
         if (db.prepare("SELECT 1 FROM users WHERE username = ?").get(u.username)) return reply.code(409).send({ error: "Utilizatorul există deja" });
         const id = db.transaction(() => {
           const r = db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin, signature) VALUES (?, ?, ?, ?, ?)")
-            .run(u.username, u.display_name, bcrypt.hashSync(u.password, 10), u.is_admin ? 1 : 0, u.signature ? JSON.stringify(u.signature) : null);
+            .run(u.username, u.display_name, bcrypt.hashSync(u.password, BCRYPT_ROUNDS), u.is_admin ? 1 : 0, u.signature ? JSON.stringify(u.signature) : null);
           setAccess(Number(r.lastInsertRowid), u.accountIds, u.is_admin);
           return Number(r.lastInsertRowid);
         })();
@@ -573,10 +614,19 @@ export function buildApp(db: DB, opts: Opts) {
         if (id === req.user.id && !u.is_admin) return reply.code(400).send({ error: "Nu vă puteți scoate singur drepturile de administrator" });
         db.transaction(() => {
           db.prepare("UPDATE users SET username = ?, display_name = ?, is_admin = ? WHERE id = ?").run(u.username, u.display_name, u.is_admin ? 1 : 0, id);
-          if (u.password) db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(bcrypt.hashSync(u.password, 10), id);
+          if (u.password) {
+            if (u.password.length < 8) throw Object.assign(new Error("Parola trebuie să aibă minim 8 caractere"), { statusCode: 400 });
+            // New password: every device logged in with the old one must log in again.
+            db.prepare("UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?").run(bcrypt.hashSync(u.password, BCRYPT_ROUNDS), id);
+          }
           if (u.signature !== undefined) db.prepare("UPDATE users SET signature = ? WHERE id = ?").run(u.signature ? JSON.stringify(u.signature) : null, id);
           setAccess(id, u.accountIds, u.is_admin);
         })();
+        // Changing one's own password keeps this device logged in.
+        if (u.password && id === req.user.id) {
+          const me = db.prepare("SELECT display_name, token_version FROM users WHERE id = ?").get(id) as { display_name: string; token_version: number };
+          return { ok: true, token: app.jwt.sign({ id, name: me.display_name, v: me.token_version }) };
+        }
         return { ok: true };
       });
 

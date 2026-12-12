@@ -13,7 +13,7 @@ ENV_FILE=/etc/client-mail.env
 echo "==> Pachete de sistem"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-apt-get install -y curl git ca-certificates gnupg build-essential python3 ufw debian-keyring debian-archive-keyring apt-transport-https unattended-upgrades
+apt-get install -y curl git ca-certificates gnupg build-essential python3 ufw debian-keyring debian-archive-keyring apt-transport-https unattended-upgrades fail2ban sqlite3
 
 if ! command -v node >/dev/null || [[ "$(node -p 'process.versions.node.split(".")[0]')" -lt 22 ]]; then
   echo "==> Node.js 22"
@@ -84,41 +84,11 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now client-mail
 
-echo "==> HTTPS pentru $DOMAIN"
-cat > /etc/caddy/Caddyfile <<CADDY
-$DOMAIN {
-  encode gzip
-  handle /api/* {
-    reverse_proxy 127.0.0.1:3000
-  }
-  handle {
-    root * $APP_DIR/web/dist
-    try_files {path} /index.html
-    file_server
-  }
-  header {
-    Strict-Transport-Security "max-age=31536000"
-    X-Content-Type-Options nosniff
-    Referrer-Policy no-referrer
-  }
-}
-CADDY
-systemctl restart caddy
+echo "==> HTTPS, firewall, fail2ban, actualizări automate și backup"
+DOMAIN="$DOMAIN" bash "$APP_DIR/scripts/harden.sh"
 
-echo "==> Firewall"
-ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable
-
-echo "==> Backup zilnic al bazei de date (păstrat 14 zile)"
-cat > /etc/cron.daily/client-mail-backup <<'CRON'
-#!/bin/sh
-mkdir -p /var/backups/client-mail
-sqlite_file=/var/lib/client-mail/mail.db
-[ -f "$sqlite_file" ] && cp "$sqlite_file" "/var/backups/client-mail/mail-$(date +%F).db"
-find /var/backups/client-mail -name 'mail-*.db' -mtime +14 -delete
-CRON
-chmod 755 /etc/cron.daily/client-mail-backup
-
-run_admin() { sudo -u clientmail env $(grep -v '^#' "$ENV_FILE" | xargs) "$@" node "$APP_DIR/server/dist/admin.js" "${ADMIN_ARGS[@]}"; }
+# Secrets and the password go through the environment (export is a shell builtin), so they never show in the process list.
+run_admin() { ( set -a; . "$ENV_FILE"; set +a; for kv in "$@"; do export "$kv"; done; runuser -u clientmail -- node "$APP_DIR/server/dist/admin.js" "${ADMIN_ARGS[@]}" ); }
 ADMIN_ARGS=(has-admin)
 if ! run_admin; then
   echo "==> Primul administrator"

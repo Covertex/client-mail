@@ -26,7 +26,7 @@ switch (cmd) {
     const pass = process.env.ADMIN_PASSWORD || a[2];
     if (!pass) { console.error("Lipsește parola"); process.exit(1); }
     db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES (?, ?, ?, ?)")
-      .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(pass, 10), cmd === "add-admin" ? 1 : 0);
+      .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(pass, 12), cmd === "add-admin" ? 1 : 0);
     console.log(`Utilizator adăugat: ${a[0]}`);
     break;
   }

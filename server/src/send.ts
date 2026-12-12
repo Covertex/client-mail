@@ -14,6 +14,8 @@ export async function sendMail(
     host: acc.smtp_host,
     port: acc.smtp_port,
     secure: acc.smtp_port === 465,
+    // On other ports the connection must switch to encryption (STARTTLS); never send the password in clear.
+    requireTLS: acc.smtp_port !== 465,
     auth: { user: acc.username, pass: decrypt(acc.password_enc) },
   });
   const message = {

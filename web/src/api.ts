@@ -33,7 +33,7 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { "content-type": "application/json", ...(session.token ? { authorization: `Bearer ${session.token}` } : {}), ...init?.headers },
   });
-  if (res.status === 401) { session.clear(); location.reload(); }
+  if (res.status === 401 && session.token) { session.clear(); location.reload(); }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
   return res.json();
 }
@@ -84,7 +84,8 @@ export const api = {
       call(id ? `/api/admin/accounts/${id}` : "/api/admin/accounts", { method: id ? "PUT" : "POST", body: JSON.stringify(a) }),
     deleteAccount: (id: number) => call(`/api/admin/accounts/${id}`, { method: "DELETE" }),
     saveUser: (u: UserInput, id?: number) =>
-      call(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) }),
+      call<{ token?: string }>(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) })
+        .then((r) => { if (r?.token) session.save(r.token, session.name, session.isAdmin); return r; }),
     deleteUser: (id: number) => call(`/api/admin/users/${id}`, { method: "DELETE" }),
     rules: () => call<Rule[]>("/api/admin/rules"),
     addRule: (r: Omit<Rule, "id" | "enabled">) => call<{ id: number }>("/api/admin/rules", { method: "POST", body: JSON.stringify(r) }),

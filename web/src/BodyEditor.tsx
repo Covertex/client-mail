@@ -1,4 +1,5 @@
 import { forwardRef, useImperativeHandle, useRef } from "react";
+import DOMPurify from "dompurify";
 
 // The whole message body (your text, signature, original mail) in one editable
 // page, like Outlook. It lives in its own frame so the original mail's styles
@@ -38,7 +39,9 @@ export const BodyEditor = forwardRef<BodyEditorHandle, { initialHtml: string }>(
     exec(cmd) { frame.current!.contentWindow!.focus(); doc().execCommand(cmd); },
   }));
 
-  const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><style>${STYLE}</style></head><body contenteditable="true">${initialHtml}</body></html>`;
+  // The original mail is cleaned of scripts and forms, so they are not sent on in the reply either.
+  const clean = DOMPurify.sanitize(initialHtml, { FORBID_TAGS: ["form", "input", "button", "textarea", "select"] });
+  const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><style>${STYLE}</style></head><body contenteditable="true">${clean}</body></html>`;
   return (
     <iframe ref={frame} className="editor-frame" title="corpul mesajului" srcDoc={srcDoc} sandbox="allow-same-origin"
       onLoad={() => {

@@ -184,6 +184,8 @@ export function openDb(file: string): DB {
   // Per-user email signature (added after the first release).
   const cols = new Set((db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name));
   if (!cols.has("signature")) db.exec("ALTER TABLE users ADD COLUMN signature TEXT");
+  // Raised when the password changes: logins made before stop working on every device.
+  if (!cols.has("token_version")) db.exec("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0");
   // List of a message's attachments (names and sizes; the files stay on the mail server).
   const mcols = new Set((db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name));
   if (!mcols.has("attachments")) db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");

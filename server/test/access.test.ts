@@ -6,13 +6,13 @@ import { buildApp } from "../src/app.js";
 let db: DB;
 let app: ReturnType<typeof buildApp>;
 const h = (t: string) => ({ authorization: `Bearer ${t}` });
-const login = async (u: string, p = "parola1") =>
+const login = async (u: string, p = "parola12") =>
   (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: p } })).json().token as string;
 
 beforeEach(() => {
   process.env.MAIL_SECRET_KEY = "test";
   db = openDb(":memory:");
-  db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola1", 4));
+  db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1)").run(bcrypt.hashSync("parola12", 4));
   app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "x" }), sendMail: async () => ({ messageId: "<m>" }) as any, syncAccount: async () => {}, undoSeconds: 0 });
 });
 
@@ -33,8 +33,8 @@ describe("acces pe conturi de mail", () => {
   it("adminul creează utilizatori care văd doar căsuțele primite", async () => {
     const admin = await login("marius");
     const [x, y, z, t, cristian] = await setupMailboxes(admin);
-    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "Ana", display_name: "Ana", password: "parola1", accountIds: [x, y, z] } });
-    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "ion", display_name: "Ion", password: "parola1", accountIds: [y, z, t] } });
+    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "Ana", display_name: "Ana", password: "parola12", accountIds: [x, y, z] } });
+    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "ion", display_name: "Ion", password: "parola12", accountIds: [y, z, t] } });
 
     const ana = await login("ana");
     const ion = await login("ion");
@@ -56,10 +56,10 @@ describe("acces pe conturi de mail", () => {
   it("doar adminul poate administra, iar schimbarea accesului se aplică imediat", async () => {
     const admin = await login("marius");
     const [x, y] = await setupMailboxes(admin);
-    const r = await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "ana", display_name: "Ana", password: "parola1", accountIds: [x] } });
+    const r = await app.inject({ method: "POST", url: "/api/admin/users", headers: h(admin), payload: { username: "ana", display_name: "Ana", password: "parola12", accountIds: [x] } });
     const ana = await login("ana");
     expect((await app.inject({ url: "/api/admin/overview", headers: h(ana) })).statusCode).toBe(403);
-    expect((await app.inject({ method: "POST", url: "/api/admin/users", headers: h(ana), payload: { username: "hack", display_name: "H", password: "parola1", is_admin: true } })).statusCode).toBe(403);
+    expect((await app.inject({ method: "POST", url: "/api/admin/users", headers: h(ana), payload: { username: "hack", display_name: "H", password: "parola12", is_admin: true } })).statusCode).toBe(403);
 
     await app.inject({ method: "PUT", url: `/api/admin/users/${r.json().id}`, headers: h(admin), payload: { username: "ana", display_name: "Ana", accountIds: [y] } });
     expect((await app.inject({ url: "/api/accounts", headers: h(ana) })).json().map((a: any) => a.name)).toEqual(["y"]);
