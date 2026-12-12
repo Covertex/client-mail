@@ -59,7 +59,8 @@ async function applyRules(db: DB, client: ImapFlow, accountId: number, folderId:
   return moved;
 }
 
-export async function syncAccount(db: DB, acc: AccountRow) {
+// inboxOnly: the quick pass that only checks the Inbox for new mail (between full syncs).
+export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: boolean } = {}) {
   const client = imapClient(acc);
   try {
     await client.connect();
@@ -67,6 +68,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
     const failed: string[] = [];
     for (const box of boxes) {
       const isInbox = box.path.toUpperCase() === "INBOX";
+      if (opts.inboxOnly && !isInbox) continue;
       const special = isInbox ? "\\Inbox" : box.specialUse;
       // Standard folders plus the user's own folders (Gmail labels included);
       // skip Gmail's "All mail"/"Important"/"Starred" and non-selectable parents.
@@ -147,6 +149,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
       }
     }
     applyCutoffsToNewMail(db, acc.id);
+    if (opts.inboxOnly) return; // keep the full sync's error list
     db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = ? WHERE id = ?")
       .run(failed.length ? `Unele dosare nu s-au putut citi: ${failed.join("; ").slice(0, 500)}` : null, acc.id);
   } catch (e) {
@@ -241,19 +244,24 @@ export async function loadAttachments(db: DB, messageId: number, indexes?: numbe
     .map(({ a, i }) => ({ index: i, filename: a.filename || `atasament-${i + 1}`, contentType: a.contentType, content: a.content }));
 }
 
-export function startSyncLoop(db: DB, intervalMs = 60_000) {
+export function startSyncLoop(db: DB, intervalMs = 60_000, inboxMs = 15_000) {
   let running = false;
+  // Full sync (all folders) every intervalMs; in between, only the Inboxes, so new mail
+  // and its unread count show up within seconds.
+  let lastFull = 0;
   const tick = async () => {
     if (running) return;
     running = true;
+    const full = Date.now() - lastFull >= intervalMs;
+    if (full) lastFull = Date.now();
     const accounts = db.prepare("SELECT * FROM accounts").all() as AccountRow[];
     for (const acc of accounts) {
-      await syncAccount(db, acc).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
+      await syncAccount(db, acc, { inboxOnly: !full }).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
     }
     running = false;
   };
   tick();
-  return setInterval(tick, intervalMs);
+  return setInterval(tick, Math.min(inboxMs, intervalMs));
 }
 
 // Moves mail to another folder of the same mailbox, on the mail server. Local rows

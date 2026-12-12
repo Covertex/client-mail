@@ -324,12 +324,14 @@ export default function App() {
     const r = await api.messages(folderId, onlyUnread);
     // Keep the mail being read in the list even when the unread filter would drop it.
     setMessages((prev) => {
+      // New mail in this folder: refresh the unread counts at the same moment.
+      if (loadedFolder.current === folderId && prev.length && r.data.some((m) => !prev.some((p) => p.id === m.id))) void loadAccounts().catch(() => {});
       const keep = openIdRef.current != null && loadedFolder.current === folderId && !r.data.some((m) => m.id === openIdRef.current) ? prev.filter((m) => m.id === openIdRef.current) : [];
       loadedFolder.current = folderId;
       return [...keep, ...r.data].sort((a, b) => b.date.localeCompare(a.date));
     });
     setHasMore(r.data.length >= 200); setOffline(r.offline);
-  }, [folderId, onlyUnread]);
+  }, [folderId, onlyUnread, loadAccounts]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); }).catch(() => {}); }, [logged, adminOpen]);
@@ -348,8 +350,14 @@ export default function App() {
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
-    const t = setInterval(() => { void flushOutbox(); void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); }, 30_000);
-    return () => clearInterval(t);
+    const refresh = () => { void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); };
+    const t = setInterval(() => { void flushOutbox(); refresh(); }, 15_000);
+    // Also right away when a new-mail notification arrives or the window comes back into view.
+    const onSw = (e: MessageEvent) => { if (e.data?.type === "new-mail") refresh(); };
+    const onVis = () => { if (document.visibilityState === "visible") refresh(); };
+    navigator.serviceWorker?.addEventListener("message", onSw);
+    document.addEventListener("visibilitychange", onVis); window.addEventListener("focus", onVis);
+    return () => { clearInterval(t); navigator.serviceWorker?.removeEventListener("message", onSw); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", onVis); };
   }, [logged, loadAccounts, loadMessages]);
   useEffect(() => { if (toast.text) { const t = setTimeout(() => setToast(""), toast.undo ? 8000 : 4000); return () => clearTimeout(t); } }, [toast]);
 
