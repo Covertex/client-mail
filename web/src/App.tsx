@@ -150,6 +150,9 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [confirmTake, setConfirmTake] = useState(false);
+  // Bulk selection in the list. Actions only change this colleague's own view.
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [lastPick, setLastPick] = useState<number | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
   const [signature, setSignature] = useState<Signature | null>(null);
@@ -166,6 +169,7 @@ export default function App() {
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
   useEffect(() => setConfirmTake(false), [open?.id]);
+  useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
@@ -227,6 +231,40 @@ export default function App() {
     await api.setRead([m.id], !m.is_read);
     setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
     void loadAccounts();
+  };
+  const pick = (m: MessageRow, shift: boolean) => {
+    const ids = visible.map((x) => x.id);
+    const next = new Set(selected);
+    const on = !selected.has(m.id);
+    if (shift && lastPick != null && ids.includes(lastPick)) {
+      const [a, b] = [ids.indexOf(lastPick), ids.indexOf(m.id)].sort((x, y) => x - y);
+      ids.slice(a, b + 1).forEach((id) => (on ? next.add(id) : next.delete(id)));
+    } else if (on) next.add(m.id); else next.delete(m.id);
+    setSelected(next); setLastPick(m.id);
+  };
+  const allPicked = visible.length > 0 && visible.every((m) => selected.has(m.id));
+  const bulkRead = async (read: boolean) => {
+    const ids = [...selected];
+    await api.setRead(ids, read);
+    setMessages((ms) => ms.map((x) => (selected.has(x.id) ? { ...x, is_read: read ? 1 : 0 } : x)));
+    setSelected(new Set());
+    void loadAccounts();
+    setToast(`${ids.length} ${ids.length === 1 ? "mesaj marcat" : "mesaje marcate"} ${read ? "citite" : "necitite"} doar pentru dumneavoastră.`);
+  };
+  const bulkDelete = async () => {
+    const ids = [...selected];
+    const removed = messages.filter((x) => selected.has(x.id));
+    await api.hide(ids, true);
+    setMessages((ms) => ms.filter((x) => !selected.has(x.id)));
+    if (open && selected.has(open.id)) setOpen(null);
+    setSelected(new Set());
+    void loadAccounts();
+    setToast(`${ids.length} ${ids.length === 1 ? "mesaj șters" : "mesaje șterse"} doar pentru dumneavoastră. Colegii le văd în continuare.`, async () => {
+      await api.hide(ids, false);
+      setMessages((ms) => [...ms, ...removed].sort((a, b) => b.date.localeCompare(a.date)));
+      void loadAccounts();
+      setToast("");
+    });
   };
   const newDraft = (over: Partial<Draft> = {}): Draft =>
     ({ accountId: account?.id ?? accounts[0]?.id, to: "", cc: "", subject: "", text: "", ...over });
@@ -293,8 +331,20 @@ export default function App() {
           <b>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</b>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
+        <div className={`bulk-bar ${selected.size ? "active" : ""}`}>
+          <label title="Selectează toate"><input type="checkbox" checked={allPicked}
+            onChange={() => setSelected(allPicked ? new Set() : new Set(visible.map((m) => m.id)))} /> {selected.size ? `${selected.size} selectate` : "Selectează"}</label>
+          {selected.size > 0 && <>
+            <button onClick={() => void bulkRead(true)}>Citite</button>
+            <button onClick={() => void bulkRead(false)}>Necitite</button>
+            <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
+            <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
+          </>}
+        </div>
         {visible.map((m) => (
-          <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""}`} onClick={() => openMessage(m)}>
+          <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
+            onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m))}>
+            <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
             <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
             {m.claimed_by && <div className={`claim-tag ${m.claimed_by_me ? "mine" : ""}`}>✋ {m.claimed_by_me ? "Mă ocup eu" : `Se ocupă ${m.claimed_by}`}</div>}
