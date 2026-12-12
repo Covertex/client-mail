@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { applyCutoffsForUser, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { loadAttachments, loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -161,36 +161,49 @@ export function buildApp(db: DB, opts: Opts) {
       return [...found.values()].sort((x, y) => y.n - x.n).slice(0, 10).map(({ name, email }) => ({ name, email }));
     });
 
-    // Advanced search across the mailboxes the colleague can see.
+    // Advanced search across the mailboxes the colleague can see. Also serves the
+    // personal views: flagged, snoozed ("Amânate") and one category.
     priv.get("/api/search", async (req) => {
       const f = z.object({
         q: z.string().max(200).default(""), from: z.string().max(200).default(""),
         after: z.string().max(30).default(""), before: z.string().max(30).default(""),
         attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
+        flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), category: z.string().max(60).default(""),
       }).parse(req.query);
       let ids = [...allowedAccounts(db, req.user.id)];
       if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
       if (!ids.length) return [];
-      const where = [`f.account_id IN (${ids.map(() => "?").join(",")})`, "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)"];
-      const args: unknown[] = [...ids, req.user.id];
-      for (const w of f.q.split(/\s+/).filter(Boolean)) {
-        where.push("(m.subject LIKE ? OR m.from_addr LIKE ? OR m.to_addr LIKE ? OR m.snippet LIKE ? OR m.body_text LIKE ?)");
-        const l = `%${w}%`; args.push(l, l, l, l, l);
-      }
-      if (f.from) { where.push("m.from_addr LIKE ?"); args.push(`%${f.from}%`); }
-      if (f.after) { where.push("m.date >= ?"); args.push(new Date(f.after).toISOString()); }
-      if (f.before) { where.push("m.date < ?"); args.push(new Date(new Date(f.before).getTime() + 86400000).toISOString()); }
+      const where = [`f.account_id IN (${ids.join(",")})`];
+      const params: Record<string, unknown> = {};
+      f.q.split(/\s+/).filter(Boolean).slice(0, 10).forEach((w, i) => {
+        where.push(`(m.subject LIKE @w${i} OR m.from_addr LIKE @w${i} OR m.to_addr LIKE @w${i} OR m.snippet LIKE @w${i} OR m.body_text LIKE @w${i})`);
+        params[`w${i}`] = `%${w}%`;
+      });
+      if (f.from) { where.push("m.from_addr LIKE @from"); params.from = `%${f.from}%`; }
+      if (f.after) { where.push("m.date >= @after"); params.after = new Date(f.after).toISOString(); }
+      if (f.before) { where.push("m.date < @before"); params.before = new Date(new Date(f.before).getTime() + 86400000).toISOString(); }
       if (f.attachments) where.push("m.has_attachments = 1");
       if (f.unread) where.push("r.message_id IS NULL");
-      return db.prepare(
-        `SELECT m.id, m.subject, m.from_addr, m.to_addr, m.date, m.snippet, m.has_attachments, m.flagged,
-                CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END AS is_read, f.name AS folder_name, a.name AS account_name,
-                cu.display_name AS claimed_by, CASE WHEN c.user_id = ? THEN 1 ELSE 0 END AS claimed_by_me
-         FROM messages m JOIN folders f ON f.id = m.folder_id JOIN accounts a ON a.id = f.account_id
-         LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
-         LEFT JOIN claims c ON c.message_id = m.id LEFT JOIN users cu ON cu.id = c.user_id
-         WHERE ${where.join(" AND ")} ORDER BY m.date DESC LIMIT 200`
-      ).all(req.user.id, req.user.id, ...args);
+      if (f.flagged) where.push("um.flagged = 1");
+      if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
+      return queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed });
+    });
+
+    // Flag, categories and "amintește-mi": personal, colleagues don't see them.
+    priv.post("/api/messages/marks", async (req) => {
+      const m = z.object({
+        ids: z.array(z.number()).min(1).max(1000), flagged: z.boolean().optional(),
+        categories: z.array(z.string().min(1).max(60)).max(20).optional(), remindAt: z.string().datetime().nullable().optional(),
+      }).parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      setMarks(db, req.user.id, m.ids.filter((id) => { const a = messageAccount(db, id); return a !== undefined && allowed.has(a); }), m);
+      return { ok: true };
+    });
+    priv.get("/api/me/categories", async (req) => userCategories(db, req.user.id));
+    priv.put("/api/me/categories", async (req) => {
+      const list = z.array(z.object({ name: z.string().min(1).max(60), color: z.string().regex(/^#[0-9a-fA-F]{6}$/) })).max(30).parse(req.body);
+      saveCategories(db, req.user.id, list);
+      return { ok: true };
     });
 
     // Download one attachment of a received mail.

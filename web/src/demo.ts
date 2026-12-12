@@ -31,6 +31,7 @@ const outbox: (Scheduled & { owner: string; deliver: () => void })[] = [];
 setInterval(() => { const now = new Date().toISOString(); for (const o of [...outbox]) if (o.send_at <= now) { outbox.splice(outbox.indexOf(o), 1); o.deliver(); } }, 1000);
 const sample: [number, string, string, string, number][] = [
   [1, "Ion Popescu <ion@client.example>", "Ofertă folie PVC 500 mp", "Bună ziua,\n\nAș dori o ofertă pentru 500 mp de folie PVC transparentă, 0,5 mm, livrare în Cluj.\n\nMulțumesc,\nIon Popescu", 0.3],
+  [1, "Ion Popescu <ion@client.example>", "Re: Ofertă folie PVC 500 mp", "Bună ziua,\n\nRevin cu o întrebare: puteți livra și în Oradea?\n\nIon", 0.1],
   [1, "Maria Ionescu <maria@firma.example>", "Programare montaj terasă", "Bună ziua,\n\nPutem programa montajul pentru joi dimineață?\n\nO zi bună,\nMaria", 2],
   [1, "Curier Rapid <notificari@curier.example>", "Coletul AWB 8812340 a fost livrat", "Coletul dumneavoastră a fost livrat destinatarului.", 5],
   [1, "Andrei Dobre <andrei@client.example>", "Retur produs comanda 48213", "Bună ziua,\n\nRuloul primit are o zgârietură. Cum procedăm pentru retur?\n\nAndrei", 26],
@@ -55,15 +56,22 @@ msgs[0].html = `<div style="font-family:Arial,sans-serif"><p>Bună ziua,</p><p>A
 <p>Livrare în <i>Cluj</i>.</p><p>Mulțumesc,<br><span style="color:#1f6fb2;font-weight:bold">Ion Popescu</span><br><small>Client SRL</small></p></div>`;
 // Who has read what: the whole point of the app. Ana already read two mails.
 const reads = new Map<string, Map<number, string>>(users.map((u) => [u.username, new Map()]));
-reads.get("ana")!.set(3, new Date(now - 4 * H).toISOString()).set(5, new Date(now - 40 * H).toISOString());
-reads.get("george")!.set(9, new Date(now - 2 * H).toISOString());
+reads.get("ana")!.set(4, new Date(now - 4 * H).toISOString()).set(6, new Date(now - 40 * H).toISOString());
+reads.get("george")!.set(10, new Date(now - 2 * H).toISOString());
 
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 120));
 const orders = new Map<string, number[]>();
 const hiddenBy = new Map<string, Set<number>>();
 // "Mă ocup eu" in the demo: Ana has already taken the samples request.
-const claims = new Map<number, { user: string; at: string }>([[5, { user: "ana", at: new Date(now - 40 * 60_000).toISOString().slice(0, 19).replace("T", " ") }]]);
+const claims = new Map<number, { user: string; at: string }>([[6, { user: "ana", at: new Date(now - 40 * 60_000).toISOString().slice(0, 19).replace("T", " ") }]]);
 const claimOf = (id: number) => { const c = claims.get(id); if (!c) return null; return { name: users.find((u) => u.username === c.user)!.display_name, at: c.at, mine: c.user === current }; };
+// Personal marks in the demo: flag, categories, snooze.
+type Mk = { flagged: number; categories: string; remind_at: string | null; reminded: number };
+const marksBy = new Map<string, Map<number, Mk>>();
+const myMarks = () => { const k = current ?? ""; if (!marksBy.has(k)) marksBy.set(k, new Map()); return marksBy.get(k)!; };
+const mk = (id: number): Mk => myMarks().get(id) ?? { flagged: 0, categories: "", remind_at: null, reminded: 0 };
+const snoozed = (id: number) => { const m = myMarks().get(id); if (m?.remind_at && m.remind_at <= new Date().toISOString()) { m.remind_at = null; m.reminded = 1; mine().delete(id); } return !!myMarks().get(id)?.remind_at; };
+const catsBy = new Map<string, { name: string; color: string }[]>();
 const myHidden = () => { const k = current ?? ""; if (!hiddenBy.has(k)) hiddenBy.set(k, new Set()); return hiddenBy.get(k)!; };
 const mine = () => { const k = current ?? ""; if (!reads.has(k)) reads.set(k, new Map()); return reads.get(k)!; };
 const ok = <T>(data: T) => delay({ data, offline: false });
@@ -89,7 +97,7 @@ export const api = {
   }).map((a) => ({
     ...a, last_error: null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
-      ...f, unread: msgs.filter((m) => m.folder_id === f.id && !mine().has(m.id) && !myHidden().has(m.id)).length,
+      ...f, unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
   }))),
   moreMessages: async () => delay([] as MessageRow[]),
@@ -99,8 +107,8 @@ export const api = {
     return delay({ marked: ids.length });
   },
   messages: (folderId: number, unread = false) => ok<MessageRow[]>(
-    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
-      .map(({ body: _b, html: _h, att: _a, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0 }))),
+    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
+      .map(({ body: _b, html: _h, att: _a, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, ...mk(m.id) }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());
@@ -157,6 +165,20 @@ export const api = {
     if (i < 0) throw new Error("Mesajul a plecat deja");
     outbox.splice(i, 1); return delay({ ok: true });
   },
+  async marks(ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) {
+    for (const id of ids) {
+      const cur = { ...mk(id) };
+      if (m.flagged !== undefined) cur.flagged = m.flagged ? 1 : 0;
+      if (m.categories) cur.categories = m.categories.join(",");
+      if (m.remindAt !== undefined) { cur.remind_at = m.remindAt; cur.reminded = 0; }
+      myMarks().set(id, cur);
+    }
+    return delay({ ok: true });
+  },
+  categories: () => delay(catsBy.get(current ?? "") ?? [
+    { name: "Ofertă", color: "#2e9e4f" }, { name: "Comandă", color: "#1f6fb2" }, { name: "Urgent", color: "#c0392b" },
+    { name: "Factură", color: "#e67e22" }, { name: "De discutat", color: "#8e44ad" }]),
+  async saveCategories(list: { name: string; color: string }[]) { catsBy.set(current ?? "", list); return delay({ ok: true }); },
   async contacts(q: string) {
     const seen = new Map<string, { name: string; email: string }>();
     for (const m of msgs) for (const p of [m.from_addr, ...m.to_addr.split(",")]) {
@@ -170,6 +192,9 @@ export const api = {
     const res = msgs.filter((m) => {
       const fo = folders.find((x) => x.id === m.folder_id)!;
       if (!allowed().has(fo.account_id) || myHidden().has(m.id)) return false;
+      if (f.snoozed ? !snoozed(m.id) : snoozed(m.id)) return false;
+      if (f.flagged && !mk(m.id).flagged) return false;
+      if (f.category && !mk(m.id).categories.split(",").includes(f.category)) return false;
       if (f.accountId && fo.account_id !== f.accountId) return false;
       const hay = `${m.subject} ${m.from_addr} ${m.to_addr} ${m.body}`.toLowerCase();
       if (!words.every((w) => hay.includes(w))) return false;
@@ -181,7 +206,7 @@ export const api = {
       return true;
     }).sort((a, b) => b.date.localeCompare(a.date)).map(({ body: _b, html: _h, att: _a, ...m }) => {
       const fo = folders.find((x) => x.id === m.folder_id)!;
-      return { ...m, is_read: mine().has(m.id) ? 1 : 0, folder_name: fo.name, account_name: accounts.find((a) => a.id === fo.account_id)!.name };
+      return { ...m, ...mk(m.id), is_read: mine().has(m.id) ? 1 : 0, folder_name: fo.name, account_name: accounts.find((a) => a.id === fo.account_id)!.name };
     });
     return delay(res);
   },

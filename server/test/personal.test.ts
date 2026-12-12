@@ -93,4 +93,26 @@ describe("preferințe personale", () => {
     const ionT = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "ion", password: "parola1" } })).json().token;
     expect(await unread(ionT)).toEqual([2]);
   });
+
+  it("steguleț, categorii și amintește-mi sunt doar pentru mine", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    await app.inject({ method: "POST", url: "/api/messages/marks", headers: h(marius), payload: { ids: [2], flagged: true, categories: ["Ofertă"] } });
+    const row = async (t: string) => (await app.inject({ url: "/api/folders/1/messages", headers: h(t) })).json().find((m: any) => m.id === 2);
+    expect(await row(marius)).toMatchObject({ flagged: 1, categories: "Ofertă" });
+    expect(await row(ana)).toMatchObject({ flagged: 0, categories: "" });
+    expect((await app.inject({ url: "/api/search?flagged=1", headers: h(marius) })).json().map((m: any) => m.id)).toEqual([2]);
+    expect((await app.inject({ url: "/api/search?category=Ofert%C4%83", headers: h(marius) })).json().map((m: any) => m.id)).toEqual([2]);
+    // Snooze: hidden for Marius until the time, then back as unread.
+    await app.inject({ method: "POST", url: "/api/messages/read", headers: h(marius), payload: { ids: [1], read: true } });
+    await app.inject({ method: "POST", url: "/api/messages/marks", headers: h(marius), payload: { ids: [1], remindAt: "2099-01-01T08:00:00.000Z" } });
+    expect(await row(ana)).toBeTruthy();
+    const ids = async (t: string) => (await app.inject({ url: "/api/folders/1/messages", headers: h(t) })).json().map((m: any) => m.id);
+    expect(await ids(marius)).toEqual([2]);
+    expect(await ids(ana)).toEqual([2, 1]);
+    expect((await app.inject({ url: "/api/search?snoozed=1", headers: h(marius) })).json().map((m: any) => m.id)).toEqual([1]);
+    db.prepare("UPDATE user_marks SET remind_at = '2000-01-01T00:00:00.000Z' WHERE message_id = 1").run();
+    const back = (await app.inject({ url: "/api/folders/1/messages", headers: h(marius) })).json().find((m: any) => m.id === 1);
+    expect(back).toMatchObject({ is_read: 0, reminded: 1 });
+  });
 });

@@ -174,3 +174,23 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .overlay { z-index: 100; }
 .sched-row > div { min-width: 0; overflow-wrap: anywhere; }
 .compose label.check { display: inline-flex; grid-template-columns: none; }
+.pills { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; }
+.pill { color: #fff; font-size: 11px; padding: 1px 7px; border-radius: 10px; }
+.flag { color: #c0392b; margin-left: 6px; }
+.row-tools .flag { color: #c0392b; }
+.flag-on { color: #c0392b; border-color: #c0392b; }
+.remind { margin-left: 6px; }
+.small { font-size: 11px; }
+.views { display: flex; flex-direction: column; margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; }
+.pop { position: relative; display: inline-block; }
+.pop-body { position: absolute; top: 110%; left: 0; z-index: 40; background: #fff; border: 1px solid #ccc; border-radius: 6px; padding: 8px; min-width: 220px; display: flex; flex-direction: column; gap: 4px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; }
+.pop-body > button.ghost { text-align: left; display: flex; justify-content: space-between; gap: 8px; }
+.pop-body label.check { display: flex; align-items: center; gap: 6px; }
+.bulk-bar .pop-body { right: 0; left: auto; }
+.thread-count { font-size: 11px; padding: 0 5px; margin-right: 4px; background: #e8eef5; border-radius: 8px; }
+.row.child { padding-left: 50px !important; background: #fafbfc; }
+.cat-edit { max-width: 420px; }
+.cat-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+.cat-row input[type=color] { width: 36px; height: 28px; padding: 0; border: none; }
+.cat-row input:not([type=color]) { flex: 1; }

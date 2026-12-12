@@ -96,6 +96,24 @@ CREATE TABLE IF NOT EXISTS read_cutoffs (
   applied_up_to INTEGER NOT NULL DEFAULT 0
 );
 
+-- Personal marks: flag, colored categories and "amintește-mi" (snooze), per colleague.
+CREATE TABLE IF NOT EXISTS user_marks (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  flagged INTEGER NOT NULL DEFAULT 0,
+  categories TEXT NOT NULL DEFAULT '',
+  remind_at TEXT,
+  reminded INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, message_id)
+);
+CREATE TABLE IF NOT EXISTS user_categories (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, name)
+);
+
 -- Mails waiting to be sent (undo window or scheduled time).
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,

@@ -12,38 +12,96 @@ export function markUnread(db: DB, userId: number, messageIds: number[]) {
   db.transaction(() => messageIds.forEach((id) => stmt.run(userId, id)))();
 }
 
+// Snoozed mail ("amintește-mi") is hidden until its time, then comes back unread.
+export function wakeReminders(db: DB) {
+  const now = new Date().toISOString();
+  const due = db.prepare("SELECT user_id, message_id FROM user_marks WHERE remind_at IS NOT NULL AND remind_at <= ?").all(now) as { user_id: number; message_id: number }[];
+  if (!due.length) return;
+  db.transaction(() => {
+    for (const d of due) {
+      db.prepare("DELETE FROM reads WHERE user_id = ? AND message_id = ?").run(d.user_id, d.message_id);
+      db.prepare("UPDATE user_marks SET remind_at = NULL, reminded = 1 WHERE user_id = ? AND message_id = ?").run(d.user_id, d.message_id);
+    }
+  })();
+}
+
+const VISIBLE = `NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u)
+  AND NOT EXISTS (SELECT 1 FROM user_marks s WHERE s.message_id = m.id AND s.user_id = @u AND s.remind_at IS NOT NULL)`;
+
 export function unreadCounts(db: DB, userId: number) {
+  wakeReminders(db);
   return db
     .prepare(
       `SELECT f.id AS folder_id, COUNT(m.id) AS unread
        FROM folders f
        JOIN messages m ON m.folder_id = f.id
-       LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
-       WHERE r.message_id IS NULL
-         AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)
+       LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = @u
+       WHERE r.message_id IS NULL AND ${VISIBLE}
        GROUP BY f.id`
     )
-    .all(userId, userId) as { folder_id: number; unread: number }[];
+    .all({ u: userId }) as { folder_id: number; unread: number }[];
+}
+
+// One query for every list (folder, search, flagged, snoozed, category).
+export function queryMessages(db: DB, userId: number, where: string[], params: Record<string, unknown>, limit = 200, opts: { snoozed?: boolean } = {}) {
+  wakeReminders(db);
+  const visible = opts.snoozed
+    ? "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u) AND um.remind_at IS NOT NULL"
+    : VISIBLE;
+  return db
+    .prepare(
+      `SELECT m.id, m.folder_id, m.subject, m.from_addr, m.to_addr, m.date, m.snippet, m.has_attachments, m.message_id,
+              COALESCE(um.flagged, 0) AS flagged, COALESCE(um.categories, '') AS categories, um.remind_at, COALESCE(um.reminded, 0) AS reminded,
+              CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END AS is_read,
+              cu.display_name AS claimed_by, CASE WHEN c.user_id = @u THEN 1 ELSE 0 END AS claimed_by_me,
+              f.name AS folder_name, a.name AS account_name
+       FROM messages m
+       JOIN folders f ON f.id = m.folder_id JOIN accounts a ON a.id = f.account_id
+       LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = @u
+       LEFT JOIN user_marks um ON um.message_id = m.id AND um.user_id = @u
+       LEFT JOIN claims c ON c.message_id = m.id
+       LEFT JOIN users cu ON cu.id = c.user_id
+       WHERE ${visible} ${where.length ? "AND " + where.join(" AND ") : ""}
+       ORDER BY m.date DESC
+       LIMIT @limit`
+    )
+    .all({ ...params, u: userId, limit });
 }
 
 export function listMessages(db: DB, userId: number, folderId: number, limit = 50, before?: string, unreadOnly = false) {
-  return db
-    .prepare(
-      `SELECT m.id, m.subject, m.from_addr, m.to_addr, m.date, m.snippet,
-              m.has_attachments, m.flagged,
-              CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END AS is_read,
-              cu.display_name AS claimed_by, CASE WHEN c.user_id = ? THEN 1 ELSE 0 END AS claimed_by_me
-       FROM messages m
-       LEFT JOIN reads r ON r.message_id = m.id AND r.user_id = ?
-       LEFT JOIN claims c ON c.message_id = m.id
-       LEFT JOIN users cu ON cu.id = c.user_id
-       WHERE m.folder_id = ? AND (? IS NULL OR m.date < ?)
-         AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)
-         ${unreadOnly ? "AND r.message_id IS NULL" : ""}
-       ORDER BY m.date DESC
-       LIMIT ?`
-    )
-    .all(userId, userId, folderId, before ?? null, before ?? null, userId, limit);
+  const where = ["m.folder_id = @folder"];
+  if (before) where.push("m.date < @before");
+  if (unreadOnly) where.push("r.message_id IS NULL");
+  return queryMessages(db, userId, where, { folder: folderId, before: before ?? null }, limit);
+}
+
+export interface Marks { flagged?: boolean; categories?: string[]; remindAt?: string | null }
+export function setMarks(db: DB, userId: number, ids: number[], m: Marks) {
+  const up = db.prepare("INSERT OR IGNORE INTO user_marks (user_id, message_id) VALUES (?, ?)");
+  db.transaction(() => {
+    for (const id of ids) {
+      up.run(userId, id);
+      if (m.flagged !== undefined) db.prepare("UPDATE user_marks SET flagged = ? WHERE user_id = ? AND message_id = ?").run(m.flagged ? 1 : 0, userId, id);
+      if (m.categories !== undefined) db.prepare("UPDATE user_marks SET categories = ? WHERE user_id = ? AND message_id = ?").run(m.categories.join(","), userId, id);
+      if (m.remindAt !== undefined) db.prepare("UPDATE user_marks SET remind_at = ?, reminded = 0 WHERE user_id = ? AND message_id = ?").run(m.remindAt, userId, id);
+    }
+  })();
+}
+
+const DEFAULT_CATEGORIES = [
+  { name: "Ofertă", color: "#2e9e4f" }, { name: "Comandă", color: "#1f6fb2" }, { name: "Urgent", color: "#c0392b" },
+  { name: "Factură", color: "#e67e22" }, { name: "De discutat", color: "#8e44ad" },
+];
+export function userCategories(db: DB, userId: number) {
+  const rows = db.prepare("SELECT name, color FROM user_categories WHERE user_id = ? ORDER BY position").all(userId) as { name: string; color: string }[];
+  return rows.length ? rows : DEFAULT_CATEGORIES;
+}
+export function saveCategories(db: DB, userId: number, list: { name: string; color: string }[]) {
+  db.transaction(() => {
+    db.prepare("DELETE FROM user_categories WHERE user_id = ?").run(userId);
+    const ins = db.prepare("INSERT OR IGNORE INTO user_categories (user_id, name, color, position) VALUES (?, ?, ?, ?)");
+    list.forEach((c, i) => ins.run(userId, c.name, c.color, i));
+  })();
 }
 
 // Who on the team has already read a message (shown in the reading pane).

@@ -4,7 +4,8 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 
 export interface Folder { id: number; account_id: number; name: string; special_use: string | null; unread: number }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
-export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number }
+export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number;
+  categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string }
 export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
@@ -94,8 +95,12 @@ export const api = {
   },
   scheduled: () => call<Scheduled[]>("/api/scheduled"),
   cancelScheduled: (id: number) => call(`/api/scheduled/${id}`, { method: "DELETE", body: "{}" }),
+  marks: (ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) =>
+    call("/api/messages/marks", { method: "POST", body: JSON.stringify({ ids, ...m }) }),
+  categories: () => call<{ name: string; color: string }[]>("/api/me/categories"),
+  saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
   contacts: (q: string) => call<{ name: string; email: string }[]>(`/api/contacts?q=${encodeURIComponent(q)}`),
-  search: (f: SearchFilters) => call<(MessageRow & { folder_name: string; account_name: string })[]>(
+  search: (f: SearchFilters) => call<MessageRow[]>(
     `/api/search?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== "" && v !== undefined && v !== false).map(([k, v]) => [k, v === true ? "1" : String(v)]))}`),
   async attachment(messageId: number, index: number) {
     const res = await fetch(`${BASE}/api/messages/${messageId}/attachments/${index}`, { headers: { authorization: `Bearer ${session.token}` } });
@@ -112,7 +117,7 @@ export interface SendMail {
   sendAt?: string;
 }
 export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
-export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number }
+export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; category?: string }
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
 
 // Writes made offline wait in an outbox on the device and go out when the connection returns.

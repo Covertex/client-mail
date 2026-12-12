@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
+import { CategoryEditor, CategoryMenu, CategoryPills, RemindMenu, threadKey, type Category } from "./Marks";
 import { AddressInput, downloadAttachment, formatSize, readFile, type NewFile } from "./ComposeExtras";
 import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Scheduled, type SearchFilters, type Signature } from "./backend";
 
@@ -198,8 +199,15 @@ export default function App() {
   const loadScheduled = useCallback(() => api.scheduled().then(setScheduled).catch(() => {}), []);
   // Advanced search: runs on the server, across all mailboxes you can see.
   const [filtersOpen, setFiltersOpen] = useState(false);
+  // Personal views and marks (flag, categories, "amintește-mi"): only this colleague sees them.
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [catEdit, setCatEdit] = useState(false);
+  const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; category?: string }>(null);
+  const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const [searchTick, setSearchTick] = useState(0);
   const [filters, setFilters] = useState<SearchFilters>({});
-  const [results, setResults] = useState<(MessageRow & { folder_name: string; account_name: string })[] | null>(null);
+  const [results, setResults] = useState<MessageRow[] | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const openIdRef = useRef<number | null>(null);
   const loadedFolder = useRef<number | null>(null);
@@ -231,12 +239,14 @@ export default function App() {
   useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
   useEffect(() => setConfirmAll(false), [folderId]);
   useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
-  const searching = search.trim().length >= 2 || !!(filters.from || filters.after || filters.before || filters.attachments || filters.unread);
+  const searching = !!view || search.trim().length >= 2 || !!(filters.from || filters.after || filters.before || filters.attachments || filters.unread);
   useEffect(() => {
     if (!logged || !searching) { setResults(null); return; }
-    const t = setTimeout(() => { api.search({ ...filters, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
+    const t = setTimeout(() => { api.search({ ...filters, ...view, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
     return () => clearTimeout(t);
-  }, [logged, searching, search, filters]);
+  }, [logged, searching, search, filters, view, searchTick]);
+  useEffect(() => { if (logged) void api.categories().then(setCategories).catch(() => {}); }, [logged]);
+  useEffect(() => localStorage.setItem("threads", threads ? "1" : "0"), [threads]);
   useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
@@ -248,10 +258,22 @@ export default function App() {
 
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
   const account = accounts.find((a) => a.id === folder?.account_id);
-  const visible: (MessageRow & { folder_name?: string; account_name?: string })[] = results ?? messages.filter((m) =>
+  const visible: MessageRow[] = results ?? messages.filter((m) =>
     // The mail being read stays in the list even after it becomes read.
     (!onlyUnread || !m.is_read || m.id === open?.id) &&
     (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
+
+  // Conversations: one row per subject (newest first), expandable to the whole thread.
+  type Shown = { m: (typeof visible)[number]; count: number; key: string; child: boolean };
+  const shown: Shown[] = [];
+  if (threads) {
+    const groups = new Map<string, (typeof visible)[number][]>();
+    for (const m of visible) { const k = threadKey(m.subject || ""); groups.set(k, [...(groups.get(k) ?? []), m]); }
+    for (const [key, list] of groups) {
+      shown.push({ m: { ...list[0], is_read: list.every((x) => x.is_read) ? 1 : 0, flagged: list.some((x) => x.flagged) ? 1 : 0 }, count: list.length, key, child: false });
+      if (expanded === key && list.length > 1) list.forEach((x) => shown.push({ m: x, count: 1, key, child: true }));
+    }
+  } else visible.forEach((m) => shown.push({ m, count: 1, key: String(m.id), child: false }));
 
   if (!logged) return <Login onDone={() => setLogged(true)} />;
 
@@ -300,6 +322,24 @@ export default function App() {
     setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
     void loadAccounts();
   };
+  const mark = async (ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) => {
+    await api.marks(ids, m).catch((e) => setToast((e as Error).message));
+    const patch = (x: MessageRow): MessageRow => (!ids.includes(x.id) ? x : {
+      ...x, ...(m.flagged !== undefined ? { flagged: m.flagged ? 1 : 0 } : {}), ...(m.categories ? { categories: m.categories.join(",") } : {}),
+      ...(m.remindAt !== undefined ? { remind_at: m.remindAt, reminded: 0 } : {}) });
+    if (m.remindAt) {
+      setMessages((ms) => ms.filter((x) => !ids.includes(x.id)));
+      setResults((rs) => rs && rs.filter((x) => !ids.includes(x.id)));
+      if (open && ids.includes(open.id)) setOpen(null);
+      setToast(`Revine necitit pe ${new Date(m.remindAt).toLocaleString("ro-RO", { weekday: "long", hour: "2-digit", minute: "2-digit" })}.`);
+      void loadAccounts();
+    } else {
+      setMessages((ms) => ms.map(patch));
+      setResults((rs) => rs && rs.map(patch));
+      if (view?.snoozed && m.remindAt === null) setSearchTick((t) => t + 1);
+    }
+  };
+  const rowOf = (id: number) => results?.find((x) => x.id === id) ?? messages.find((x) => x.id === id);
   const pick = (m: MessageRow, shift: boolean) => {
     const ids = visible.map((x) => x.id);
     const next = new Set(selected);
@@ -413,6 +453,14 @@ export default function App() {
           )}
           <button className={`ghost arrange ${arranging ? "on" : ""}`} onClick={() => setArranging(!arranging)} title="Aranjează conturile">{arranging ? "✓ Gata" : "⇅ Aranjează"}</button>
         </div>
+          <div className="views">
+            <button className={`folder ${view?.flagged ? "active" : ""}`} onClick={() => setView({ flagged: true })}><span>⚑ Cu steguleț</span></button>
+            <button className={`folder ${view?.snoozed ? "active" : ""}`} onClick={() => setView({ snoozed: true })}><span>⏰ Amânate</span></button>
+            {categories.map((c) => (
+              <button key={c.name} className={`folder ${view?.category === c.name ? "active" : ""}`} onClick={() => setView({ category: c.name })}>
+                <span><i className="dot" style={{ background: c.color }} />{c.name}</span></button>
+            ))}
+          </div>
         {accounts.map((a, i) => (
           <div key={a.id} className={`account ${dragId === a.id ? "dragging" : ""}`}
             draggable onDragStart={() => setDragId(a.id)} onDragEnd={() => setDragId(null)}
@@ -428,7 +476,7 @@ export default function App() {
               )}
             </div>
             {[...a.folders].sort((x, y) => FOLDER_ORDER.indexOf(x.special_use ?? "") - FOLDER_ORDER.indexOf(y.special_use ?? "")).map((f) => (
-              <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => setFolderId(f.id)}>
+              <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => { setFolderId(f.id); setView(null); setSearch(""); }}>
                 <span>{FOLDER_LABELS[f.special_use ?? ""] ?? f.name}</span>
                 {f.unread > 0 && f.special_use !== "\\Sent" && <b>{f.unread}</b>}
               </button>
@@ -440,7 +488,8 @@ export default function App() {
       <section className="list">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{results ? `Rezultate căutare (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</>}</b>
+          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</>}</b>
+          <label className="filter" title="Grupează mailurile cu același subiect"><input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} /> Conversații</label>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
         <div className={`bulk-bar ${selected.size ? "active" : ""}`}>
@@ -449,6 +498,9 @@ export default function App() {
           {selected.size > 0 && <>
             <button onClick={() => void bulkRead(true)}>Citite</button>
             <button onClick={() => void bulkRead(false)}>Necitite</button>
+            <button onClick={() => void mark([...selected], { flagged: !visible.filter((m) => selected.has(m.id)).every((m) => m.flagged) })} title="Steguleț">⚑</button>
+            <CategoryMenu all={categories} current={[]} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([...selected], { categories: names })} />
+            <RemindMenu active={false} onSet={(d) => { void mark([...selected], { remindAt: d && d.toISOString() }); setSelected(new Set()); }} />
             <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
             <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
           </>}
@@ -456,16 +508,24 @@ export default function App() {
             ? <button onClick={() => void readAll()}>Sigur marcați {folder!.unread} mesaje citite?</button>
             : <button onClick={() => setConfirmAll(true)} title="Doar pentru dumneavoastră">✓ Toate citite</button>)}
         </div>
-        {visible.map((m) => (
-          <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
+        {shown.map(({ m, count, key, child }) => (
+          <div key={m.id} className={`row ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
             onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m))}>
             <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
             <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
-            <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
+            <div className="row-subject">
+              {count > 1 && <button className="ghost thread-count" title="Arată toată conversația" onClick={(e) => { e.stopPropagation(); setExpanded(expanded === key ? null : key); }}>{expanded === key ? "▾" : "▸"} {count}</button>}
+              {m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}
+              {!!m.flagged && <span className="flag" title="Steguleț">⚑</span>}
+              {!!m.reminded && <span className="remind" title="Amintire">⏰</span>}
+              {view?.snoozed && m.remind_at && <span className="muted small"> · revine {new Date(m.remind_at).toLocaleString("ro-RO", { weekday: "short", hour: "2-digit", minute: "2-digit" })}</span>}
+            </div>
+            <CategoryPills names={m.categories ?? ""} all={categories} />
             {m.account_name && <div className="row-where">{m.account_name} · {m.folder_name}</div>}
             {m.claimed_by && <div className={`claim-tag ${m.claimed_by_me ? "mine" : ""}`}>✋ {m.claimed_by_me ? "Mă ocup eu" : `Se ocupă ${m.claimed_by}`}</div>}
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
             <span className="row-tools">
+              <button className={`ghost ${m.flagged ? "flag" : ""}`} title={m.flagged ? "Scoate stegulețul" : "Pune steguleț"} onClick={(e) => { e.stopPropagation(); void mark([m.id], { flagged: !m.flagged }); }}>⚑</button>
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
               <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "○" : "●"}</button>
             </span>
@@ -500,8 +560,12 @@ export default function App() {
               <button onClick={() => reply(false)}>Răspunde</button>
               <button onClick={() => reply(true)}>Răspunde tuturor</button>
               <button onClick={forward}>Redirecționează</button>
+              <button className={rowOf(open.id)?.flagged ? "flag-on" : ""} onClick={() => void mark([open.id], { flagged: !rowOf(open.id)?.flagged })} title="Doar pentru dumneavoastră">⚑ {rowOf(open.id)?.flagged ? "Scoate stegulețul" : "Steguleț"}</button>
+              <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
+              <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />
               <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
+            <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />
             {!!open.body?.attachments?.length && (
               <div className="att-list">
                 {open.body.attachments.map((a) => (
@@ -518,6 +582,7 @@ export default function App() {
       </article>
 
       </>}
+      {catEdit && <CategoryEditor initial={categories} onClose={() => setCatEdit(false)} onSave={async (l) => { await api.saveCategories(l); setCategories(await api.categories()); }} />}
       {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(r) => {
         setDraft(null);
         if (!r) return;
