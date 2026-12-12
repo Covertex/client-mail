@@ -72,4 +72,4 @@ export async function flushOutbox() {
   await set("outbox", left);
   return box.length - left.length;
 }
-window.addEventListener("online", () => void flushOutbox());
+if (typeof window !== "undefined") window.addEventListener("online", () => void flushOutbox());

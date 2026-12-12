@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DOMPurify from "dompurify";
-import { api, flushOutbox, session, type Account, type MessageFull, type MessageRow } from "./api";
+import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
   "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
@@ -28,6 +28,7 @@ function Login({ onDone }: { onDone: () => void }) {
       <input placeholder="Utilizator" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
       <input placeholder="Parolă" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" />
       <button type="submit">Intră</button>
+      {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b>, <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el.</p>}
       {err && <p className="error">{err}</p>}
     </form>
   );

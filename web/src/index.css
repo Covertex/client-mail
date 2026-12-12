@@ -65,3 +65,4 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
   .app.listing .list, .app.reading .reader { display: block; }
   .compose { border-radius: 0; height: 100vh; }
 }
+.hint { font-size: 13px; color: #424242; line-height: 1.5; margin: 0; }
