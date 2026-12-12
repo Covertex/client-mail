@@ -305,9 +305,19 @@ export default function App() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
 
+  // Sidebar accordion: only one account is expanded; the others show name + Inbox count.
+  const openAccKey = () => `open-acc:${session.name}`;
+  const [openAcc, setOpenAccState] = useState<number | null>(() => Number(localStorage.getItem(openAccKey())) || null);
+  const setOpenAcc = (id: number | null) => { setOpenAccState(id); localStorage.setItem(openAccKey(), String(id ?? 0)); };
+  const inboxOf = (a?: Account) => a?.folders.find((f) => f.special_use === "\\Inbox") ?? a?.folders[0];
   const loadAccounts = useCallback(async () => {
     const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
-    setFolderId((cur) => cur ?? r.data[0]?.folders.find((f) => f.special_use === "\\Inbox")?.id ?? null);
+    // Remembered per user on this device; "0" means all collapsed.
+    const raw = localStorage.getItem(`open-acc:${session.name}`);
+    const remembered = raw === null ? r.data[0]?.id ?? null : r.data.find((a) => a.id === Number(raw))?.id ?? null;
+    setOpenAccState(remembered);
+    const start = r.data.find((a) => a.id === remembered) ?? r.data[0];
+    setFolderId((cur) => cur ?? start?.folders.find((f) => f.special_use === "\\Inbox")?.id ?? null);
   }, []);
   const loadMessages = useCallback(async () => {
     if (folderId == null) return;
@@ -622,9 +632,17 @@ export default function App() {
             draggable onDragStart={() => setDragId(a.id)} onDragEnd={() => setDragId(null)}
             onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => { e.preventDefault(); if (dragId !== null && dragId !== a.id) moveAccount(dragId, i); setDragId(null); }}>
-            <div className="account-name" title={a.last_error ?? a.email}>
-              <span className="grip" aria-hidden>⋮⋮</span>{a.name}{a.last_error && " ⚠"}
-              <button className="ghost add-folder" title="Dosar nou în acest cont" onClick={() => setNewFolder({ accountId: a.id, name: "" })}>+</button>
+            <div className={`account-name ${openAcc === a.id ? "open" : ""}`} title={a.last_error ?? a.email}
+              onClick={(e) => {
+                if ((e.target as HTMLElement).closest("button")) return;
+                if (openAcc === a.id) { setOpenAcc(null); return; }
+                setOpenAcc(a.id);
+                const ib = inboxOf(a); if (ib) { setFolderId(ib.id); setView(null); setSearch(""); }
+              }}>
+              <span className="grip" aria-hidden>⋮⋮</span><span className="acc-caret">{openAcc === a.id ? "▾" : "▸"}</span>
+              <span className="acc-label">{a.name}{a.last_error && " ⚠"}</span>
+              <button className="ghost add-folder" title="Dosar nou în acest cont" onClick={() => { setNewFolder({ accountId: a.id, name: "" }); setOpenAcc(a.id); }}>+</button>
+              {openAcc !== a.id && (inboxOf(a)?.unread ?? 0) > 0 && <b className="acc-count">{inboxOf(a)!.unread}</b>}
               {arranging && (
                 <span className="order-btns">
                   <button className="ghost" disabled={i === 0} onClick={() => moveAccount(a.id, i - 1)} aria-label="Mută sus">↑</button>
@@ -642,9 +660,9 @@ export default function App() {
                 <button disabled={!newFolder.name.trim()}>OK</button><button type="button" className="ghost" onClick={() => setNewFolder(null)}>✕</button>
               </form>
             )}
-            <AccountFolders account={a} folderId={view || results ? null : folderId}
+            {openAcc === a.id && <AccountFolders account={a} folderId={view || results ? null : folderId}
               onOpen={(f) => { setFolderId(f.id); setView(null); setSearch(""); }}
-              onHide={async (f, hidden) => { await api.hideFolder(f.id, hidden).catch((e) => setToast((e as Error).message)); void loadAccounts(); }} />
+              onHide={async (f, hidden) => { await api.hideFolder(f.id, hidden).catch((e) => setToast((e as Error).message)); void loadAccounts(); }} />}
           </div>
         ))}
       </nav>

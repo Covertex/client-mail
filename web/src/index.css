@@ -229,3 +229,9 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .login h1 { text-align: center; margin: 4px 0 8px; }
 .top-logo { height: 28px; max-width: 120px; object-fit: contain; background: #fff; border-radius: 6px; padding: 3px 8px; }
 @media (max-width: 700px) { .top-logo { display: none; } }
+.account-name { cursor: pointer; width: 100%; box-sizing: border-box; }
+.account-name .add-folder { margin-left: 0; }
+.account-name .acc-caret { width: 12px; color: #888; font-size: 11px; }
+.account-name .acc-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.account-name .acc-count { color: var(--blue); font-size: 13px; padding-right: 6px; }
+.account-name:hover { background: #eef3f8; }
