@@ -29,20 +29,29 @@ const senderName = (from: string) => from.replace(/<.*>/, "").trim() || from;
 function Login({ onDone }: { onDone: () => void }) {
   const [u, setU] = useState(""); const [p, setP] = useState(""); const [err, setErr] = useState("");
   return (
-    <form className="login" onSubmit={async (e) => {
+    <div className="login-page"><form className="login" onSubmit={async (e) => {
       e.preventDefault();
       try { const r = await api.login(u, p); session.save(r.token, r.name, r.isAdmin); onDone(); }
       catch (x) { setErr(String((x as Error).message)); }
     }}>
+      <BrandLogo className="login-logo" />
       <h1>Mail echipă</h1>
       <input placeholder="Utilizator" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
       <input placeholder="Parolă" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" />
       <button type="submit">Intră</button>
       {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b> (administrator, vede tot), <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el. Ca Marius, din Administrare alegeți ce conturi vede fiecare. La Răspunde, încercați ✨ Asistent (în demo e simulat; în aplicația reală scrie Claude).</p>}
       {err && <p className="error">{err}</p>}
-    </form>
+    </form></div>
   );
 }
+
+// Company logo (from the mail accounts' signature); hidden when none is set.
+function BrandLogo({ className }: { className: string }) {
+  const [ok, setOk] = useState(true);
+  if (!ok) return null;
+  return <img className={className} src={DEMO ? DEMO_LOGO : "/api/brand/logo"} alt="" onError={() => setOk(false)} />;
+}
+const DEMO_LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="48"><text x="90" y="33" font-family="Arial" font-size="28" font-weight="bold" fill="#f26a21" text-anchor="middle">COVERTEX</text></svg>');
 
 interface Draft {
   accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string;
@@ -535,6 +544,7 @@ export default function App() {
   return (
     <div className={`app ${open ? "reading" : folderId ? "listing" : ""}`}>
       <header className="topbar">
+        <BrandLogo className="top-logo" />
         <button className="primary" onClick={() => setDraft(newDraft())}>✉ Mesaj nou</button>
         <span className="search-wrap">
           <input className="search" placeholder="Caută în toate conturile" value={search} onChange={(e) => setSearch(e.target.value)} />

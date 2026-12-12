@@ -61,7 +61,8 @@ export function buildApp(db: DB, opts: Opts) {
   }
   // API answers are never cached by browsers or proxies, and are not shown inside other sites.
   app.addHook("onSend", async (_req, reply) => {
-    reply.header("cache-control", "no-store").header("x-content-type-options", "nosniff").header("x-frame-options", "DENY");
+    if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
+    reply.header("x-content-type-options", "nosniff").header("x-frame-options", "DENY");
   });
   app.register(jwt, { secret: opts.jwtSecret, sign: { expiresIn: "30d" } });
   app.setErrorHandler((err, _req, reply) => {
@@ -75,6 +76,17 @@ export function buildApp(db: DB, opts: Opts) {
   // 8 wrong passwords for one user name, or 30 from one address, lock further tries for 15 minutes.
   const byName = new FailureLimiter(8, 15 * 60_000);
   const byIp = new FailureLimiter(30, 15 * 60_000);
+
+  // Company logo for the login page and the top bar: the logo of the first mail account
+  // that has one in its signature. Public (the login page shows it), image only.
+  app.get("/api/brand/logo", async (_req, reply) => {
+    for (const r of db.prepare("SELECT signature FROM accounts WHERE signature IS NOT NULL ORDER BY id").all() as { signature: string }[]) {
+      const m = parseCompany(r.signature)?.logo.match(/^data:(image\/(png|jpeg|gif));base64,(.+)$/);
+      if (m) return reply.header("cache-control", "public, max-age=3600").type(m[1]).send(Buffer.from(m[3], "base64"));
+    }
+    return reply.code(404).send({ error: "Fără logo" });
+  });
+
   app.post("/api/login", async (req, reply) => {
     const { username, password } = z.object({ username: z.string().max(100), password: z.string().max(200) }).parse(req.body);
     const name = username.trim().toLowerCase();
