@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
+import { AccountFolders, folderLabel } from "./Folders";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
 import { CategoryEditor, CategoryMenu, CategoryPills, Popover, RemindMenu, threadKey, type Category } from "./Marks";
 import { disablePush, enablePush, pushState } from "./Notify";
@@ -332,7 +333,14 @@ export default function App() {
   if (!logged) return <Login onDone={() => setLogged(true)} />;
 
   const openMessage = async (m: MessageRow) => {
-    const r = await api.message(m.id);
+    // Show the header at once; the text follows as soon as it arrives.
+    openIdRef.current = m.id;
+    setOpen({ id: m.id, folder_id: m.folder_id ?? folderId ?? 0, subject: m.subject, from_addr: m.from_addr, to_addr: m.to_addr, date: m.date,
+      message_id: null, body: null, readBy: [], claim: m.claimed_by ? { name: m.claimed_by, at: "", mine: !!m.claimed_by_me } : null, loading: true });
+    if (!m.is_read) setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
+    let r;
+    try { r = await api.message(m.id); } catch (e) { setToast((e as Error).message); return; }
+    if (openIdRef.current !== m.id) return; // another mail was opened meanwhile
     setOpen(r.data);
     if (!m.is_read) {
       setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
@@ -400,7 +408,7 @@ export default function App() {
       setResults((rs) => rs && rs.filter((x) => !ids.includes(x.id)));
       if (open && ids.includes(open.id)) setOpen(null);
       setSelected(new Set());
-      setToast(`${r.moved} ${r.moved === 1 ? "mesaj mutat" : "mesaje mutate"} în ${FOLDER_LABELS[f.special_use ?? ""] ?? f.path}.`);
+      setToast(`${r.moved} ${r.moved === 1 ? "mesaj mutat" : "mesaje mutate"} în ${folderLabel(f)}.`);
       void loadAccounts();
     } catch (e) { setToast((e as Error).message); }
   };
@@ -575,12 +583,9 @@ export default function App() {
                 <button disabled={!newFolder.name.trim()}>OK</button><button type="button" className="ghost" onClick={() => setNewFolder(null)}>✕</button>
               </form>
             )}
-            {sortFolders(a.folders).map((f) => (
-              <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => { setFolderId(f.id); setView(null); setSearch(""); }}>
-                <span>{FOLDER_LABELS[f.special_use ?? ""] ?? f.name}</span>
-                {f.unread > 0 && f.special_use !== "\\Sent" && <b>{f.unread}</b>}
-              </button>
-            ))}
+            <AccountFolders account={a} folderId={view || results ? null : folderId}
+              onOpen={(f) => { setFolderId(f.id); setView(null); setSearch(""); }}
+              onHide={async (f, hidden) => { await api.hideFolder(f.id, hidden).catch((e) => setToast((e as Error).message)); void loadAccounts(); }} />
           </div>
         ))}
       </nav>
@@ -588,7 +593,7 @@ export default function App() {
       <section className="list">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</>}</b>
+          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
           <label className="filter" title="Grupează mailurile cu același subiect"><input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} /> Conversații</label>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
@@ -645,13 +650,13 @@ export default function App() {
               <div><b>{open.from_addr}</b></div>
               <div>Către: {open.to_addr}</div>
               <div>{new Date(open.date).toLocaleString("ro-RO")}</div>
-              <div className="readby">Citit de: {open.readBy.map((r) => r.display_name).join(", ") || "nimeni"}</div>
+              <div className="readby">Citit de: {open.loading ? "…" : open.readBy.map((r) => r.display_name).join(", ") || "nimeni"}</div>
             </div>
             <div className={`claim-bar ${open.claim ? (open.claim.mine ? "mine" : "other") : ""}`}>
               {!open.claim && <><span>Nu s-a ocupat nimeni încă de acest mail.</span><button className="primary" onClick={() => void setClaim(false)}>✋ Mă ocup eu</button></>}
-              {open.claim?.mine && <><span>✋ <b>Vă ocupați dumneavoastră</b> de acest mail (din {new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")}). Colegii văd asta.</span><button onClick={() => void setClaim(false, true)}>Renunț</button></>}
+              {open.claim?.mine && <><span>✋ <b>Vă ocupați dumneavoastră</b> de acest mail {open.claim.at && `(din ${new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")})`}. Colegii văd asta.</span><button onClick={() => void setClaim(false, true)}>Renunț</button></>}
               {open.claim && !open.claim.mine && <>
-                <span>✋ <b>Se ocupă {open.claim.name}</b> (din {new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")}).</span>
+                <span>✋ <b>Se ocupă {open.claim.name}</b> {open.claim.at && `(din ${new Date(open.claim.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")})`}.</span>
                 {confirmTake
                   ? <button className="danger" onClick={() => void setClaim(true)}>Sigur preiau de la {open.claim.name}?</button>
                   : <button onClick={() => setConfirmTake(true)}>Preiau eu</button>}
@@ -678,6 +683,7 @@ export default function App() {
             )}
             {open.body?.html
               ? <MailFrame html={open.body.html} />
+              : open.loading ? <p className="muted loading">Se încarcă mesajul…</p>
               : <pre className="body text">{open.body?.text ?? "Conținutul nu e disponibil offline."}</pre>}
           </>
         ) : <p className="empty">Selectează un mesaj.</p>}

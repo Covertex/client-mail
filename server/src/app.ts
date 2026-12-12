@@ -102,11 +102,12 @@ export function buildApp(db: DB, opts: Opts) {
            ORDER BY o.position IS NULL, o.position, a.name`
         )
         .all(req.user.id) as any[]).filter((a) => allowed.has(a.id));
-      const folders = db.prepare("SELECT id, account_id, path, name, special_use FROM folders").all() as any[];
+      const folders = db.prepare("SELECT id, account_id, path, name, special_use, delimiter FROM folders").all() as any[];
+      const hiddenF = new Set((db.prepare("SELECT folder_id FROM hidden_folders WHERE user_id = ?").all(req.user.id) as { folder_id: number }[]).map((r) => r.folder_id));
       const unread = new Map(unreadCounts(db, req.user.id).map((r) => [r.folder_id, r.unread]));
       return accounts.map((a) => ({
         ...a,
-        folders: folders.filter((f) => f.account_id === a.id).map((f) => ({ ...f, unread: unread.get(f.id) ?? 0 })),
+        folders: folders.filter((f) => f.account_id === a.id).map((f) => ({ ...f, unread: unread.get(f.id) ?? 0, hidden: hiddenF.has(f.id) })),
       }));
     });
 
@@ -297,6 +298,14 @@ export function buildApp(db: DB, opts: Opts) {
       if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
       if (!release(db, req.user.id, id, isAdmin(db, req.user.id))) return reply.code(403).send({ error: "Doar cine l-a preluat (sau un administrator) îl poate elibera" });
       return { claim: null };
+    });
+
+    // Folders a colleague hides from their own sidebar (others still see them).
+    priv.put("/api/me/hidden-folders", async (req) => {
+      const { folderId, hidden } = z.object({ folderId: z.number(), hidden: z.boolean() }).parse(req.body);
+      if (hidden) db.prepare("INSERT OR IGNORE INTO hidden_folders (user_id, folder_id) VALUES (?, ?)").run(req.user.id, folderId);
+      else db.prepare("DELETE FROM hidden_folders WHERE user_id = ? AND folder_id = ?").run(req.user.id, folderId);
+      return { ok: true };
     });
 
     // Sidebar order of mailboxes, saved per colleague.

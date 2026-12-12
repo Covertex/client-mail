@@ -140,6 +140,13 @@ CREATE TABLE IF NOT EXISTS push_subs (
   keys TEXT NOT NULL
 );
 
+-- Folders a colleague chose not to see in the sidebar.
+CREATE TABLE IF NOT EXISTS hidden_folders (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, folder_id)
+);
+
 -- Mails waiting to be sent (undo window or scheduled time).
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,
@@ -180,5 +187,8 @@ export function openDb(file: string): DB {
   // List of a message's attachments (names and sizes; the files stay on the mail server).
   const mcols = new Set((db.prepare("PRAGMA table_info(messages)").all() as { name: string }[]).map((c) => c.name));
   if (!mcols.has("attachments")) db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
+  // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
+  const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
+  if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");
   return db;
 }

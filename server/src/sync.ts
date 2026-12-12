@@ -77,9 +77,9 @@ export async function syncAccount(db: DB, acc: AccountRow) {
       if (box.path.includes("\\")) { db.prepare("DELETE FROM folders WHERE account_id = ? AND path = ?").run(acc.id, box.path); continue; }
 
       db.prepare(
-        `INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)
-         ON CONFLICT(account_id, path) DO UPDATE SET name = excluded.name, special_use = excluded.special_use`
-      ).run(acc.id, box.path, box.name, special ?? null);
+        `INSERT INTO folders (account_id, path, name, special_use, delimiter) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(account_id, path) DO UPDATE SET name = excluded.name, special_use = excluded.special_use, delimiter = excluded.delimiter`
+      ).run(acc.id, box.path, box.name, special ?? null, box.delimiter ?? "/");
       const folder = db
         .prepare("SELECT id, uid_validity, last_uid FROM folders WHERE account_id = ? AND path = ?")
         .get(acc.id, box.path) as { id: number; uid_validity: string | null; last_uid: number };
@@ -136,6 +136,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
             db.transaction(() => local.filter((m) => !all.has(m.uid)).forEach((m) => del.run(m.id)))();
           }
           db.prepare("UPDATE folders SET uid_validity = ?, last_uid = ? WHERE id = ?").run(validity, maxUid, folder.id);
+          await prefetchBodies(db, client, folder.id).catch((e) => console.error(`[sync] prefetch ${box.path}:`, e));
         } finally {
           lock.release();
         }
@@ -201,13 +202,34 @@ export async function loadBody(db: DB, messageId: number): Promise<Body | null> 
     return { html: row.body_html, text: row.body_text, attachments: row.attachments ? JSON.parse(row.attachments) : [] };
   const parsed = await fetchParsed(db, messageId);
   if (!parsed) return null;
+  return storeParsed(db, messageId, parsed);
+}
+
+function storeParsed(db: DB, messageId: number, parsed: Awaited<ReturnType<typeof simpleParser>>): Body {
   const html = parsed.html || null;
-  const text = parsed.text ?? null;
+  const text = parsed.text ?? (html ? "" : null);
   const attachments = infoOf(parsed);
   const snippet = (text ?? "").replace(/\s+/g, " ").slice(0, 200);
   db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ? WHERE id = ?")
-    .run(html, text, snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, messageId);
+    .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, messageId);
   return { html, text, attachments };
+}
+
+// Downloads the bodies of the newest mails during sync, so opening a mail is instant
+// instead of waiting for the mail server. A few per folder each round.
+const PREFETCH = Number(process.env.PREFETCH_PER_FOLDER ?? 40);
+async function prefetchBodies(db: DB, client: ImapFlow, folderId: number) {
+  const since = new Date(Date.now() - 45 * 86400_000).toISOString();
+  const missing = db.prepare(
+    "SELECT id, uid FROM messages WHERE folder_id = ? AND body_html IS NULL AND body_text IS NULL AND date >= ? ORDER BY date DESC LIMIT ?"
+  ).all(folderId, since, PREFETCH) as { id: number; uid: number }[];
+  if (!missing.length) return;
+  const byUid = new Map(missing.map((m) => [m.uid, m.id]));
+  for await (const msg of client.fetch(missing.map((m) => m.uid).join(","), { uid: true, source: true }, { uid: true })) {
+    const id = byUid.get(msg.uid);
+    if (!id || !msg.source) continue;
+    try { storeParsed(db, id, await simpleParser(msg.source)); } catch { /* opened on demand later */ }
+  }
 }
 
 // Attachment files, fetched from the mail server when needed (download, forward).

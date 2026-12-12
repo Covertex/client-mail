@@ -23,6 +23,11 @@ let accounts: { id: number; name: string; email: string }[] = [
 const specials = ["\\Inbox", "\\Sent", "\\Trash"];
 let folders: { id: number; account_id: number; name: string; path: string; special_use: string | null }[] =
   accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j + 1, account_id: a.id, name: s.slice(1), path: s.slice(1), special_use: s as string | null })));
+// Own folders like a real mailbox has them, including folders left by an old import.
+["Clienți", "Clienți/Ion Popescu", "Clienți/Maria Ionescu", "Furnizori", "vechi@covertex.ro", "vechi@covertex.ro/Inbox", "vechi@covertex.ro/Sent Items"].forEach((p) =>
+  folders.push({ id: 100 + folders.length, account_id: 1, name: p.split("/").pop()!, path: p, special_use: null }));
+const hiddenFoldersBy = new Map<string, Set<number>>();
+const myHiddenFolders = () => { const k = current ?? ""; if (!hiddenFoldersBy.has(k)) hiddenFoldersBy.set(k, new Set()); return hiddenFoldersBy.get(k)!; };
 
 const now = Date.now();
 const H = 3_600_000;
@@ -98,7 +103,7 @@ export const api = {
   }).map((a) => ({
     ...a, last_error: me()?.is_admin && a.id === 3 ? demoErr : null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
-      ...f, unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !mine().has(m.id) && !myHidden().has(m.id)).length,
+      ...f, delimiter: "/", hidden: myHiddenFolders().has(f.id), unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
   }))),
   moreMessages: async () => delay([] as MessageRow[]),
@@ -180,6 +185,7 @@ export const api = {
     { name: "Ofertă", color: "#2e9e4f" }, { name: "Comandă", color: "#1f6fb2" }, { name: "Urgent", color: "#c0392b" },
     { name: "Factură", color: "#e67e22" }, { name: "De discutat", color: "#8e44ad" }]),
   async saveCategories(list: { name: string; color: string }[]) { catsBy.set(current ?? "", list); return delay({ ok: true }); },
+  async hideFolder(folderId: number, hidden: boolean) { if (hidden) myHiddenFolders().add(folderId); else myHiddenFolders().delete(folderId); return delay({ ok: true }); },
   async move(ids: number[], folderId: number) {
     const t = folders.find((f) => f.id === folderId)!;
     let n = 0;
@@ -187,7 +193,7 @@ export const api = {
     return delay({ moved: n });
   },
   async createFolder(accountId: number, name: string) {
-    const f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: accountId, name, path: name, special_use: null };
+    const f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: accountId, name, path: name, special_use: null as string | null };
     folders.push(f); return delay(f);
   },
   templates: () => delay(templates.map((t) => ({ ...t }))),

@@ -2,11 +2,11 @@ import { get, set } from "idb-keyval";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
-export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number }
+export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number; delimiter?: string | null; hidden?: boolean }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
-export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number;
+export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number; folder_id?: number;
   categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string }
-export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; loading?: boolean }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
@@ -103,6 +103,7 @@ export const api = {
     call("/api/messages/marks", { method: "POST", body: JSON.stringify({ ids, ...m }) }),
   categories: () => call<{ name: string; color: string }[]>("/api/me/categories"),
   saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
+  hideFolder: (folderId: number, hidden: boolean) => call("/api/me/hidden-folders", { method: "PUT", body: JSON.stringify({ folderId, hidden }) }),
   move: (ids: number[], folderId: number) => call<{ moved: number }>("/api/messages/move", { method: "POST", body: JSON.stringify({ ids, folderId }) }),
   createFolder: (accountId: number, name: string) => call<{ id: number; path: string; name: string }>(`/api/accounts/${accountId}/folders`, { method: "POST", body: JSON.stringify({ name }) }),
   templates: () => call<Template[]>("/api/templates"),
