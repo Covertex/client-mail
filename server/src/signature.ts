@@ -10,8 +10,29 @@ export const signatureSchema = z.object({
   address: z.string().max(200).default(""),
   website: z.string().max(100).default(""),
   logo: z.string().max(400_000).regex(/^data:image\/(png|jpeg|gif);base64,[A-Za-z0-9+/=]+$/).or(z.literal("")).default(""),
+  legal: z.string().max(500).default(""),
 });
 export type Signature = z.infer<typeof signatureSchema>;
+
+// Company part of the signature, set once per mail account (logo, firm, address, site,
+// optional short legal line). The colleague's own part is just name and phone.
+export const companySchema = signatureSchema.pick({ company: true, address: true, website: true, logo: true, legal: true });
+export type Company = z.infer<typeof companySchema>;
+const COMPANY_KEYS = ["company", "address", "website", "logo", "legal"] as const;
+
+export function parseCompany(json: string | null): Company | null {
+  if (!json) return null;
+  try { const c = companySchema.parse(JSON.parse(json)); return COMPANY_KEYS.some((k) => c[k].trim()) ? c : null; } catch { return null; }
+}
+
+// Final signature = the colleague's name/phone + the company block of the account the mail
+// goes out from. Older signatures kept company details per user: used only until the
+// account has its own block.
+export function combineSignature(user: Signature | null, company: Company | null): Signature | null {
+  if (!company) return user;
+  const base = user ?? signatureSchema.parse({});
+  return { ...base, ...company };
+}
 
 export function parseSignature(json: string | null): Signature | null {
   if (!json) return null;
@@ -24,7 +45,7 @@ export function parseSignature(json: string | null): Signature | null {
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export function signatureText(sig: Signature) {
-  return [sig.name, [sig.title, sig.company].filter(Boolean).join(", "), sig.phone && `Tel: ${sig.phone}`, sig.address, sig.website]
+  return [sig.name, [sig.title, sig.company].filter(Boolean).join(", "), sig.phone && `Tel: ${sig.phone}`, sig.address, sig.website, sig.legal]
     .filter(Boolean).join("\n");
 }
 
@@ -38,7 +59,10 @@ export function signatureHtml(sig: Signature, logoSrc?: string) {
     site,
   ].filter(Boolean).join("<br>");
   const logo = logoSrc ? `<td style="padding-right:12px;vertical-align:top"><img src="${esc(logoSrc)}" alt="" style="max-height:60px;max-width:160px"></td>` : "";
-  return `<table cellpadding="0" cellspacing="0" style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#333;margin-top:16px"><tr>${logo}<td style="vertical-align:top;border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr></table>`;
+  const legal = sig.legal
+    ? `<tr><td colspan="2" style="padding-top:8px;font-size:11px;color:#888">${esc(sig.legal).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" style="color:#888">${u}</a>`)}</td></tr>`
+    : "";
+  return `<table cellpadding="0" cellspacing="0" style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#333;margin-top:16px"><tr>${logo}<td style="vertical-align:top;border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr>${legal}</table>`;
 }
 
 export function logoAttachment(sig: Signature) {

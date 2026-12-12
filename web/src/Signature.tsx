@@ -1,6 +1,7 @@
-import type { Signature } from "./api";
+import type { Company, Signature } from "./api";
 
-export const emptySignature: Signature = { name: "", title: "", company: "", phone: "", address: "", website: "", logo: "" };
+export const emptySignature: Signature = { name: "", title: "", company: "", phone: "", address: "", website: "", logo: "", legal: "" };
+export const emptyCompany: Company = { company: "", address: "", website: "", logo: "", legal: "" };
 
 export function SignaturePreview({ sig }: { sig: Signature }) {
   const lines = [[sig.title, sig.company].filter(Boolean).join(", "), sig.phone && `Tel: ${sig.phone}`, sig.address, sig.website].filter(Boolean);
@@ -10,6 +11,7 @@ export function SignaturePreview({ sig }: { sig: Signature }) {
       <div className="sig-text">
         {sig.name && <b>{sig.name}</b>}
         {lines.map((l, i) => <div key={i}>{l}</div>)}
+        {sig.legal && <div className="sig-legal">{sig.legal}</div>}
       </div>
     </div>
   );
@@ -31,19 +33,30 @@ export function readLogo(file: File): Promise<string> {
   });
 }
 
+// The colleague's own part: name, optional job title, phone.
 export function SignatureFields({ value, onChange }: { value: Signature; onChange: (s: Signature) => void }) {
   const f = (k: keyof Signature, label: string, ph = "") => (
+    <label>{label} <input value={value[k] ?? ""} placeholder={ph} onChange={(e) => onChange({ ...value, [k]: e.target.value })} /></label>
+  );
+  return (
+    <fieldset>
+      <legend>Semnătură (partea personală)</legend>
+      {f("name", "Nume", "ex. Ana Popescu")}
+      {f("title", "Funcție", "opțional, ex. Vânzări")}
+      {f("phone", "Telefon")}
+      <p className="muted small">Logo, firmă, adresă și site se iau de la contul de mail din care trimite (Administrare → Conturi de mail).</p>
+    </fieldset>
+  );
+}
+
+// The company part, per mail account: logo, firm, address, site, optional short legal line.
+export function CompanyFields({ value, onChange }: { value: Company; onChange: (c: Company) => void }) {
+  const f = (k: keyof Company, label: string, ph = "") => (
     <label>{label} <input value={value[k]} placeholder={ph} onChange={(e) => onChange({ ...value, [k]: e.target.value })} /></label>
   );
   return (
     <fieldset>
-      <legend>Semnătură email</legend>
-      {f("name", "Nume", "ex. Ana Popescu")}
-      {f("title", "Funcție", "ex. Vânzări")}
-      {f("company", "Firmă", "ex. Covertex SRL")}
-      {f("phone", "Telefon")}
-      {f("address", "Adresă")}
-      {f("website", "Site", "ex. covertex.ro")}
+      <legend>Semnătură (partea firmei, pentru acest cont)</legend>
       <label>Logo
         <span className="logo-pick">
           <input type="file" accept="image/png,image/jpeg,image/gif" onChange={async (e) => {
@@ -53,8 +66,12 @@ export function SignatureFields({ value, onChange }: { value: Signature; onChang
           {value.logo && <button type="button" onClick={() => onChange({ ...value, logo: "" })}>Scoate logo</button>}
         </span>
       </label>
-      <div className="muted">Previzualizare:</div>
-      <SignaturePreview sig={value} />
+      {f("company", "Firmă", "ex. Covertex SRL")}
+      {f("address", "Adresă")}
+      {f("website", "Site", "ex. covertex.ro")}
+      {f("legal", "Rând legal", "opțional: Reg. Com., CUI, link politică de confidențialitate")}
+      <div className="muted">Previzualizare (cu numele și telefonul colegului):</div>
+      <SignaturePreview sig={{ ...emptySignature, name: "Nume Prenume", phone: "07xx xxx xxx", ...value }} />
     </fieldset>
   );
 }

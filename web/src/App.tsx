@@ -7,7 +7,7 @@ import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
 import { CategoryEditor, CategoryMenu, CategoryPills, Popover, RemindMenu, threadKey, type Category } from "./Marks";
 import { disablePush, enablePush, pushState } from "./Notify";
 import { AddressInput, downloadAttachment, formatSize, readFile, type NewFile } from "./ComposeExtras";
-import { api, DEMO, flushOutbox, session, type Account, type Folder, type MessageFull, type Template, type MessageRow, type Scheduled, type SearchFilters, type Signature } from "./backend";
+import { api, DEMO, flushOutbox, session, type Account, type Folder, type MessageFull, type Template, type MessageRow, type Scheduled, type SearchFilters } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
   "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
@@ -139,9 +139,9 @@ function TemplateMenu({ onInsert, getHtml }: { onInsert: (html: string) => void;
   );
 }
 
-function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: Sent | null) => void }) {
+function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; onClose: (sent: Sent | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
-  const [withSig, setWithSig] = useState(!!signature);
+  const [withSig, setWithSig] = useState(true);
   const [start, setStart] = useState<{ signatureHtml: string | null; quoteHtml: string | null } | null>(null);
   const editor = useRef<BodyEditorHandle>(null);
   const q = d.quote;
@@ -151,8 +151,18 @@ function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts:
   const [later, setLater] = useState(false); const [sendAt, setSendAt] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const total = files.reduce((n, f) => n + f.size, 0);
+  // The signature follows the "De la" account (each account has its own company block).
+  const firstAcc = useRef(d.accountId);
   useEffect(() => {
-    api.composeStart(q ? { messageId: q.message.id, kind: q.kind } : undefined)
+    if (d.accountId === firstAcc.current) return;
+    firstAcc.current = d.accountId;
+    api.composeStart(undefined, d.accountId).then((r) => {
+      setStart((st) => st && { ...st, signatureHtml: r.signatureHtml });
+      if (withSig) editor.current?.setSignature(r.signatureHtml);
+    }).catch(() => {});
+  }, [d.accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    api.composeStart(q ? { messageId: q.message.id, kind: q.kind } : undefined, d.accountId)
       .then((r) => setStart({ signatureHtml: r.signatureHtml, quoteHtml: r.quoteHtml && DOMPurify.sanitize(r.quoteHtml, { FORBID_TAGS: ["form", "input", "button", "textarea", "select", "style"] }) }))
       // Offline: the original as this device has it, without the signature.
       .catch(() => setStart({ signatureHtml: null, quoteHtml: q ? offlineQuote(q) : null }));
@@ -285,7 +295,6 @@ export default function App() {
   const [lastPick, setLastPick] = useState<number | null>(null);
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
-  const [signature, setSignature] = useState<Signature | null>(null);
 
   const loadAccounts = useCallback(async () => {
     const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
@@ -304,7 +313,7 @@ export default function App() {
   }, [folderId, onlyUnread]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
-  useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
+  useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); }).catch(() => {}); }, [logged, adminOpen]);
   useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
   useEffect(() => setConfirmAll(false), [folderId]);
   useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
@@ -733,7 +742,7 @@ export default function App() {
 
       </>}
       {catEdit && <CategoryEditor initial={categories} onClose={() => setCatEdit(false)} onSave={async (l) => { await api.saveCategories(l); setCategories(await api.categories()); }} />}
-      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(r) => {
+      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} onClose={(r) => {
         setDraft(null);
         if (!r) return;
         void loadScheduled();

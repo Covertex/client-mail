@@ -190,5 +190,21 @@ export function openDb(file: string): DB {
   // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
   const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
   if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");
+  // Company part of the signature, per mail account. On first start, the company details
+  // colleagues already had in their own signatures are copied to every account.
+  const acols = new Set((db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name));
+  if (!acols.has("signature")) {
+    db.exec("ALTER TABLE accounts ADD COLUMN signature TEXT");
+    const counts = new Map<string, number>();
+    for (const r of db.prepare("SELECT signature FROM users WHERE signature IS NOT NULL").all() as { signature: string }[]) {
+      try {
+        const s = JSON.parse(r.signature);
+        const c = { company: s.company ?? "", address: s.address ?? "", website: s.website ?? "", logo: s.logo ?? "", legal: "" };
+        if (c.company || c.address || c.website || c.logo) { const k = JSON.stringify(c); counts.set(k, (counts.get(k) ?? 0) + 1); }
+      } catch { /* ignore bad rows */ }
+    }
+    const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (best) db.prepare("UPDATE accounts SET signature = ?").run(best[0]);
+  }
   return db;
 }

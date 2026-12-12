@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { SignatureFields, emptySignature } from "./Signature";
+import { CompanyFields, SignatureFields, emptyCompany, emptySignature } from "./Signature";
 import { api, type Account, type AccountInput, type AdminAccount, type AdminUser, type Rule, type UserInput } from "./backend";
 
 // Presets so the admin only types the address and password.
@@ -48,6 +48,7 @@ function AccountForm({ initial, onSave, onCancel }: { initial?: AdminAccount; on
         <label>Port SMTP <input type="number" value={a.smtp_port} onChange={set("smtp_port")} /></label>
         <label>Utilizator <input value={a.username} onChange={set("username")} placeholder="aceeași cu adresa" /></label>
       </details>
+      <CompanyFields value={a.signature ?? emptyCompany} onChange={(signature) => setA({ ...a, signature })} />
       {err && <p className="error">{err}</p>}
       <div className="row-btns"><button type="button" onClick={onCancel}>Renunță</button><button className="primary">Salvează</button></div>
     </form>
@@ -236,7 +237,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
           <tbody>
             {data.accounts.map((a) => (
               <tr key={a.id}>
-                <td>{a.name}</td><td>{a.email}</td>
+                <td>{a.name}{a.signature?.logo && <img className="mini-logo" src={a.signature.logo} alt="" />}</td><td>{a.email}</td>
                 <td className={a.last_error ? "error" : "muted"}>{a.last_error ? `Eroare: ${a.last_error}` : a.last_sync_at ? "Sincronizat" : "În așteptare"}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditAcc(a)}>Modifică</button>
@@ -259,7 +260,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
           <tbody>
             {data.users.map((u) => (
               <tr key={u.id}>
-                <td>{u.display_name}{u.signature?.logo && <img className="mini-logo" src={u.signature.logo} alt="" />}</td><td>{u.username}</td>
+                <td>{u.display_name}</td><td>{u.username}</td>
                 <td>{u.is_admin ? <b>Toate (administrator)</b> : u.accountIds.map(accName).filter(Boolean).join(", ") || <span className="muted">niciun cont</span>}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditUser(u)}>Modifică</button>

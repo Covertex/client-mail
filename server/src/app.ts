@@ -10,7 +10,7 @@ import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
-import { buildBody, inlineImages, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
+import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
 import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
@@ -72,6 +72,10 @@ export function buildApp(db: DB, opts: Opts) {
 
     const userSignature = (id: number) =>
       parseSignature((db.prepare("SELECT signature FROM users WHERE id = ?").get(id) as { signature: string | null }).signature);
+    const accountCompany = (accountId: number) =>
+      parseCompany((db.prepare("SELECT signature FROM accounts WHERE id = ?").get(accountId) as { signature: string | null } | undefined)?.signature ?? null);
+    const fullSignature = (userId: number, accountId?: number) =>
+      combineSignature(userSignature(userId), accountId !== undefined ? accountCompany(accountId) : null);
 
     priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id), aiEnabled: !!getApiKey(db), signature: userSignature(req.user.id) }));
 
@@ -340,14 +344,15 @@ export function buildApp(db: DB, opts: Opts) {
     // Starting a reply or forward: the signature and the original mail, as HTML that
     // goes into the one editable body (the colleague may cut parts of the original).
     priv.post("/api/compose/start", async (req, reply) => {
-      const d = z.object({ quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional() }).parse(req.body ?? {});
+      const d = z.object({ quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional(), accountId: z.number().optional() }).parse(req.body ?? {});
+      if (d.accountId !== undefined && !allowedAccounts(db, req.user.id).has(d.accountId)) return forbidden(reply);
       let quoteHtml: string | null = null;
       if (d.quote) {
         const qAcc = messageAccount(db, d.quote.messageId);
         if (qAcc === undefined || !allowedAccounts(db, req.user.id).has(qAcc)) return forbidden(reply);
         quoteHtml = quoteParts(await loadQuote(d.quote.messageId, d.quote.kind)).html;
       }
-      const sig = userSignature(req.user.id);
+      const sig = fullSignature(req.user.id, d.accountId);
       return { signatureHtml: sig ? signatureHtml(sig, sig.logo || undefined) : null, quoteHtml };
     });
 
@@ -382,7 +387,7 @@ export function buildApp(db: DB, opts: Opts) {
         if (qAcc === undefined || !allowed.has(qAcc)) throw new HttpError(403, "Acces interzis");
         quote = await loadQuote(m.quote.messageId, m.quote.kind);
       }
-      const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(userId) : null, quote);
+      const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? fullSignature(userId, m.accountId) : null, quote);
       const inl = inlineImages(built.html);
       const body = { ...built, html: inl.html, attachments: [...built.attachments, ...inl.attachments, ...files] };
       return send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
@@ -447,7 +452,8 @@ export function buildApp(db: DB, opts: Opts) {
       });
 
       adm.get("/api/admin/overview", async () => ({
-        accounts: db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_error FROM accounts ORDER BY name").all(),
+        accounts: (db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_error, signature FROM accounts ORDER BY name").all() as any[])
+          .map((a) => ({ ...a, signature: parseCompany(a.signature) })),
         users: (db.prepare("SELECT id, username, display_name, is_admin, signature FROM users ORDER BY display_name").all() as any[]).map((u) => ({
           ...u,
           is_admin: !!u.is_admin,
@@ -465,13 +471,18 @@ export function buildApp(db: DB, opts: Opts) {
         smtp_port: z.number().default(465),
         username: z.string().optional(),
         password: z.string().optional(),
+        signature: companySchema.nullable().optional(),
       });
+      const saveCompany = (id: number, c: z.infer<typeof companySchema> | null | undefined) => {
+        if (c !== undefined) db.prepare("UPDATE accounts SET signature = ? WHERE id = ?").run(c ? JSON.stringify(c) : null, id);
+      };
 
       adm.post("/api/admin/accounts", async (req) => {
         const a = accountBody.extend({ password: z.string().min(1) }).parse(req.body);
         const r = db
           .prepare("INSERT INTO accounts (name, email, imap_host, imap_port, smtp_host, smtp_port, username, password_enc) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
           .run(a.name, a.email, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.username || a.email, encrypt(a.password));
+        saveCompany(Number(r.lastInsertRowid), a.signature);
         const row = db.prepare("SELECT * FROM accounts WHERE id = ?").get(r.lastInsertRowid) as AccountRow;
         void sync(db, row).catch(() => {});
         return { id: Number(r.lastInsertRowid) };
@@ -483,6 +494,7 @@ export function buildApp(db: DB, opts: Opts) {
         db.prepare("UPDATE accounts SET name = ?, email = ?, imap_host = ?, imap_port = ?, smtp_host = ?, smtp_port = ?, username = ? WHERE id = ?")
           .run(a.name, a.email, a.imap_host, a.imap_port, a.smtp_host, a.smtp_port, a.username || a.email, id);
         if (a.password) db.prepare("UPDATE accounts SET password_enc = ? WHERE id = ?").run(encrypt(a.password), id);
+        saveCompany(id, a.signature);
         return { ok: true };
       });
 

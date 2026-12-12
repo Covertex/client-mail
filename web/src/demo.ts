@@ -1,11 +1,17 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
-import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Rule, Scheduled, SearchFilters, SendMail, Signature, Template, UserInput } from "./api";
+import type { Account, AccountInput, Company, AdminAccount, AdminUser, MessageFull, MessageRow, Rule, Scheduled, SearchFilters, SendMail, Signature, Template, UserInput } from "./api";
 
 type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null };
 const LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#0f6cbd"/><text x="60" y="26" font-family="Arial" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">COVERTEX</text></svg>');
 const sig = (name: string, title: string, phone: string): Signature =>
-  ({ name, title, company: "Covertex SRL (exemplu)", phone, address: "Strada Exemplu 1, Timișoara", website: "covertex.example", logo: LOGO });
+  ({ name, title, company: "", phone, address: "", website: "", logo: "", legal: "" });
+const LOGO2 = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#2e7d32"/><text x="60" y="26" font-family="Arial" font-size="14" font-weight="bold" fill="#fff" text-anchor="middle">FOLIE PVC</text></svg>');
+const companies: Record<number, Company | null> = {
+  1: { company: "Covertex SRL (exemplu)", address: "Strada Exemplu 1, Timișoara", website: "covertex.example", logo: LOGO, legal: "Covertex SRL · J35/000/2020 · CUI RO000000 · https://covertex.example/confidentialitate" },
+  2: { company: "Folie PVC Transparentă (exemplu)", address: "Strada Exemplu 1, Timișoara", website: "foliepvc.example", logo: LOGO2, legal: "" },
+  3: null,
+};
 let users: DemoUser[] = [
   { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [], signature: sig("Marius", "Director", "0700 000 001") },
   { id: 2, username: "ana", display_name: "Ana", is_admin: false, accountIds: [1, 2], signature: sig("Ana", "Vânzări", "0700 000 002") },
@@ -139,10 +145,14 @@ export const api = {
     ids.forEach((id) => (read ? mine().set(id, new Date().toISOString()) : mine().delete(id)));
     return delay({ queued: false });
   },
-  async composeStart(quote?: { messageId: number; kind: "reply" | "forward" }) {
+  async composeStart(quote?: { messageId: number; kind: "reply" | "forward" }, accountId?: number) {
     const e = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-    const sg = me()?.signature;
-    const sigHtml = sg ? `<table cellpadding="0" cellspacing="0" style="font-size:13px;color:#333;margin-top:16px"><tr>${sg.logo ? `<td style="padding-right:12px;vertical-align:top"><img src="${sg.logo}" style="max-height:60px;max-width:160px"></td>` : ""}<td style="border-left:2px solid #0f6cbd;padding-left:10px"><b>${e(sg.name)}</b><br>${[sg.title, sg.company].filter(Boolean).map(e).join(", ")}<br>Tel: ${e(sg.phone)}<br>${e(sg.address)}</td></tr></table>` : null;
+    const u = me()?.signature; const c = accountId ? companies[accountId] : null;
+    const sg = c ? { ...(u ?? sig(me()?.display_name ?? "", "", "")), ...c } : u;
+    const site = sg?.website ? `<a href="https://${e(sg.website)}" style="color:#0f6cbd">${e(sg.website)}</a>` : "";
+    const lines = sg ? [sg.name && `<b>${e(sg.name)}</b>`, [sg.title, sg.company].filter(Boolean).map(e).join(", "), sg.phone && `Tel: ${e(sg.phone)}`, sg.address && e(sg.address), site].filter(Boolean).join("<br>") : "";
+    const legal = sg?.legal ? `<tr><td colspan="2" style="padding-top:8px;font-size:11px;color:#888">${e(sg.legal)}</td></tr>` : "";
+    const sigHtml = sg ? `<table cellpadding="0" cellspacing="0" style="font-size:13px;color:#333;margin-top:16px"><tr>${sg.logo ? `<td style="padding-right:12px;vertical-align:top"><img src="${sg.logo}" style="max-height:60px;max-width:160px"></td>` : ""}<td style="border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr>${legal}</table>` : null;
     const o = quote && msgs.find((x) => x.id === quote.messageId);
     const orig = o ? (o.html ?? e(o.body).replace(/\n/g, "<br>")) : "";
     const quoteHtml = !o ? null : quote!.kind === "forward"
@@ -263,12 +273,13 @@ let demoAiKey: string | null = "demo";
   ai: () => delay({ configured: !!demoAiKey, keyHint: demoAiKey ? "…demo" : null, model: "claude-opus-5-5" }),
   setAiKey: async (k: string | null) => { demoAiKey = k; return delay({}); },
   overview: () => delay({
-    accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null })),
+    accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null, signature: companies[a.id] ? { ...companies[a.id]! } : null })),
     users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds], signature: u.signature ? { ...u.signature } : null })),
   }),
   async saveAccount(a: AccountInput, id?: number) {
-    if (id) { accounts = accounts.map((x) => (x.id === id ? { ...x, name: a.name, email: a.email } : x)); return delay({}); }
+    if (id) { accounts = accounts.map((x) => (x.id === id ? { ...x, name: a.name, email: a.email } : x)); if (a.signature !== undefined) companies[id] = a.signature; return delay({}); }
     const nid = Math.max(0, ...accounts.map((x) => x.id)) + 1;
+    companies[nid] = a.signature ?? null;
     accounts.push({ id: nid, name: a.name, email: a.email });
     const base = Math.max(0, ...folders.map((f) => f.id));
     specials.forEach((sp, j) => folders.push({ id: base + j + 1, account_id: nid, name: sp.slice(1), path: sp.slice(1), special_use: sp }));

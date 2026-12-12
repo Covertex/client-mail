@@ -10,8 +10,10 @@ export interface MessageFull { id: number; folder_id: number; subject: string; f
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
-export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_error: string | null }
-export interface Signature { name: string; title: string; company: string; phone: string; address: string; website: string; logo: string }
+export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_error: string | null; signature?: Company | null }
+export interface Signature { name: string; title: string; company: string; phone: string; address: string; website: string; logo: string; legal?: string }
+// Company part of the signature, set per mail account.
+export interface Company { company: string; address: string; website: string; logo: string; legal: string }
 export interface AdminUser { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null }
 export type AccountInput = Omit<AdminAccount, "id" | "last_sync_at" | "last_error"> & { password?: string };
 export type UserInput = Omit<AdminUser, "id"> & { password?: string };
@@ -67,8 +69,8 @@ export const api = {
   claim: (id: number, takeOver = false) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "POST", body: JSON.stringify({ takeOver }) }),
   release: (id: number) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "DELETE", body: "{}" }),
   // Signature and original mail (as HTML) for the one editable body of a reply.
-  composeStart: (quote?: { messageId: number; kind: "reply" | "forward" }) =>
-    call<{ signatureHtml: string | null; quoteHtml: string | null }>("/api/compose/start", { method: "POST", body: JSON.stringify({ quote }) }),
+  composeStart: (quote?: { messageId: number; kind: "reply" | "forward" }, accountId?: number) =>
+    call<{ signatureHtml: string | null; quoteHtml: string | null }>("/api/compose/start", { method: "POST", body: JSON.stringify({ quote, accountId }) }),
   setAccountOrder: (ids: number[]) => call("/api/me/account-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean; signature: Signature | null }>("/api/me"),
   // Returns a draft for the compose window. Never sends.
