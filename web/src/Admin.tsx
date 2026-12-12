@@ -1,0 +1,155 @@
+import { useEffect, useState } from "react";
+import { api, type AccountInput, type AdminAccount, type AdminUser, type UserInput } from "./backend";
+
+// Presets so the admin only types the address and password.
+const PRESETS: Record<string, Partial<AccountInput>> = {
+  gmail: { imap_host: "imap.gmail.com", imap_port: 993, smtp_host: "smtp.gmail.com", smtp_port: 465 },
+  cyberfolk: { imap_port: 993, smtp_port: 465 },
+};
+
+function AccountForm({ initial, onSave, onCancel }: { initial?: AdminAccount; onSave: (a: AccountInput) => Promise<void>; onCancel: () => void }) {
+  const [kind, setKind] = useState(initial ? "" : "gmail");
+  const [a, setA] = useState<AccountInput>(initial ?? ({ name: "", email: "", username: "", password: "", ...PRESETS.gmail } as AccountInput));
+  const [err, setErr] = useState("");
+  const set = (k: keyof AccountInput) => (e: React.ChangeEvent<HTMLInputElement>) =>
+    setA((cur) => {
+      const v = k.endsWith("port") ? Number(e.target.value) : e.target.value;
+      const next = { ...cur, [k]: v };
+      // Cyberfolk (cPanel): server is mail.<domain>.
+      if (k === "email" && kind === "cyberfolk" && typeof v === "string" && v.includes("@")) {
+        next.imap_host = next.smtp_host = `mail.${v.split("@")[1]}`;
+      }
+      return next;
+    });
+  return (
+    <form className="card form" onSubmit={async (e) => {
+      e.preventDefault();
+      try { await onSave(a); } catch (x) { setErr((x as Error).message); }
+    }}>
+      {!initial && (
+        <div className="seg">
+          {[["gmail", "Gmail"], ["cyberfolk", "Cyberfolk"], ["", "Alt server"]].map(([k, l]) => (
+            <button type="button" key={k} className={kind === k ? "on" : ""} onClick={() => { setKind(k); setA({ ...a, ...PRESETS[k] }); }}>{l}</button>
+          ))}
+        </div>
+      )}
+      <label>Nume afișat <input required value={a.name} onChange={set("name")} placeholder="ex. Office" /></label>
+      <label>Adresă <input required type="email" value={a.email} onChange={set("email")} /></label>
+      <label>{kind === "gmail" ? "Parolă de aplicație" : "Parolă"}
+        <input type="password" required={!initial} value={a.password ?? ""} onChange={set("password")} placeholder={initial ? "neschimbată" : ""} autoComplete="new-password" />
+      </label>
+      {kind === "gmail" && <p className="note">Pentru Gmail: Contul Google → Securitate → Verificare în 2 pași → Parole pentru aplicații.</p>}
+      <details open={kind === ""}>
+        <summary>Setări server</summary>
+        <label>Server IMAP <input required value={a.imap_host} onChange={set("imap_host")} /></label>
+        <label>Port IMAP <input type="number" value={a.imap_port} onChange={set("imap_port")} /></label>
+        <label>Server SMTP <input required value={a.smtp_host} onChange={set("smtp_host")} /></label>
+        <label>Port SMTP <input type="number" value={a.smtp_port} onChange={set("smtp_port")} /></label>
+        <label>Utilizator <input value={a.username} onChange={set("username")} placeholder="aceeași cu adresa" /></label>
+      </details>
+      {err && <p className="error">{err}</p>}
+      <div className="row-btns"><button type="button" onClick={onCancel}>Renunță</button><button className="primary">Salvează</button></div>
+    </form>
+  );
+}
+
+function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser; accounts: AdminAccount[]; onSave: (u: UserInput) => Promise<void>; onCancel: () => void }) {
+  const [u, setU] = useState<UserInput>(initial ?? { username: "", display_name: "", password: "", is_admin: false, accountIds: [] });
+  const [err, setErr] = useState("");
+  const toggle = (id: number) => setU({ ...u, accountIds: u.accountIds.includes(id) ? u.accountIds.filter((x) => x !== id) : [...u.accountIds, id] });
+  return (
+    <form className="card form" onSubmit={async (e) => {
+      e.preventDefault();
+      try { await onSave(u); } catch (x) { setErr((x as Error).message); }
+    }}>
+      <label>Nume <input required value={u.display_name} onChange={(e) => setU({ ...u, display_name: e.target.value })} /></label>
+      <label>Utilizator <input required value={u.username} onChange={(e) => setU({ ...u, username: e.target.value })} autoComplete="off" /></label>
+      <label>Parolă <input type="password" required={!initial} minLength={6} value={u.password ?? ""} onChange={(e) => setU({ ...u, password: e.target.value })} placeholder={initial ? "neschimbată" : "minim 6 caractere"} autoComplete="new-password" /></label>
+      <label className="check"><input type="checkbox" checked={u.is_admin} onChange={(e) => setU({ ...u, is_admin: e.target.checked })} /> Administrator (vede toate conturile și poate face setări)</label>
+      {!u.is_admin && (
+        <fieldset>
+          <legend>Are acces la</legend>
+          {accounts.map((a) => (
+            <label key={a.id} className="check"><input type="checkbox" checked={u.accountIds.includes(a.id)} onChange={() => toggle(a.id)} /> {a.name} <span className="muted">{a.email}</span></label>
+          ))}
+          {!accounts.length && <p className="muted">Adăugați întâi conturile de mail.</p>}
+        </fieldset>
+      )}
+      {err && <p className="error">{err}</p>}
+      <div className="row-btns"><button type="button" onClick={onCancel}>Renunță</button><button className="primary">Salvează</button></div>
+    </form>
+  );
+}
+
+// Deleting needs a second click, since it can't be undone.
+function DeleteButton({ onConfirm }: { onConfirm: () => Promise<void> }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => { if (armed) { const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); } }, [armed]);
+  return armed
+    ? <button className="danger" onClick={() => void onConfirm()}>Sigur ștergeți?</button>
+    : <button onClick={() => setArmed(true)}>Șterge</button>;
+}
+
+export default function Admin({ onClose }: { onClose: () => void }) {
+  const [data, setData] = useState<{ accounts: AdminAccount[]; users: AdminUser[] } | null>(null);
+  const [editAcc, setEditAcc] = useState<AdminAccount | "new" | null>(null);
+  const [editUser, setEditUser] = useState<AdminUser | "new" | null>(null);
+  const [err, setErr] = useState("");
+  const load = () => api.admin.overview().then(setData).catch((e) => setErr(e.message));
+  useEffect(() => { void load(); }, []);
+  if (!data) return <div className="admin"><p>{err || "Se încarcă…"}</p></div>;
+  const accName = (id: number) => data.accounts.find((a) => a.id === id)?.name;
+
+  return (
+    <div className="admin">
+      <div className="admin-head"><h2>Administrare</h2><button onClick={onClose}>Înapoi la mail</button></div>
+
+      <section>
+        <div className="sec-head"><h3>Conturi de mail</h3>{!editAcc && <button className="primary" onClick={() => setEditAcc("new")}>+ Adaugă cont</button>}</div>
+        {editAcc && (
+          <AccountForm initial={editAcc === "new" ? undefined : editAcc} onCancel={() => setEditAcc(null)}
+            onSave={async (a) => { await api.admin.saveAccount(a, editAcc === "new" ? undefined : editAcc.id); setEditAcc(null); await load(); }} />
+        )}
+        <table>
+          <thead><tr><th>Nume</th><th>Adresă</th><th>Stare</th><th /></tr></thead>
+          <tbody>
+            {data.accounts.map((a) => (
+              <tr key={a.id}>
+                <td>{a.name}</td><td>{a.email}</td>
+                <td className={a.last_error ? "error" : "muted"}>{a.last_error ? `Eroare: ${a.last_error}` : a.last_sync_at ? "Sincronizat" : "În așteptare"}</td>
+                <td className="row-btns">
+                  <button onClick={() => setEditAcc(a)}>Modifică</button>
+                  <DeleteButton onConfirm={async () => { await api.admin.deleteAccount(a.id); await load(); }} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
+
+      <section>
+        <div className="sec-head"><h3>Utilizatori</h3>{!editUser && <button className="primary" onClick={() => setEditUser("new")}>+ Adaugă utilizator</button>}</div>
+        {editUser && (
+          <UserForm initial={editUser === "new" ? undefined : editUser} accounts={data.accounts} onCancel={() => setEditUser(null)}
+            onSave={async (u) => { await api.admin.saveUser(u, editUser === "new" ? undefined : editUser.id); setEditUser(null); await load(); }} />
+        )}
+        <table>
+          <thead><tr><th>Nume</th><th>Utilizator</th><th>Acces la</th><th /></tr></thead>
+          <tbody>
+            {data.users.map((u) => (
+              <tr key={u.id}>
+                <td>{u.display_name}</td><td>{u.username}</td>
+                <td>{u.is_admin ? <b>Toate (administrator)</b> : u.accountIds.map(accName).filter(Boolean).join(", ") || <span className="muted">niciun cont</span>}</td>
+                <td className="row-btns">
+                  <button onClick={() => setEditUser(u)}>Modifică</button>
+                  <DeleteButton onConfirm={async () => { try { await api.admin.deleteUser(u.id); await load(); } catch (e) { setErr((e as Error).message); } }} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {err && <p className="error">{err}</p>}
+      </section>
+    </div>
+  );
+}

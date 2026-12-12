@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DOMPurify from "dompurify";
+import Admin from "./Admin";
 import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
@@ -21,14 +22,14 @@ function Login({ onDone }: { onDone: () => void }) {
   return (
     <form className="login" onSubmit={async (e) => {
       e.preventDefault();
-      try { const r = await api.login(u, p); session.save(r.token, r.name); onDone(); }
+      try { const r = await api.login(u, p); session.save(r.token, r.name, r.isAdmin); onDone(); }
       catch (x) { setErr(String((x as Error).message)); }
     }}>
       <h1>Mail echipă</h1>
       <input placeholder="Utilizator" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
       <input placeholder="Parolă" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" />
       <button type="submit">Intră</button>
-      {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b>, <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el.</p>}
+      {DEMO && <p className="hint">Demo cu date de test. Intrați ca <b>marius</b> (administrator, vede tot), <b>ana</b> sau <b>george</b>, cu orice parolă. Citiți un mail, apoi apăsați Ieșire și intrați ca alt coleg: mailul e tot necitit pentru el. Ca Marius, din Administrare alegeți ce conturi vede fiecare.</p>}
       {err && <p className="error">{err}</p>}
     </form>
   );
@@ -75,6 +76,7 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
 
   const loadAccounts = useCallback(async () => {
     const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
@@ -134,8 +136,11 @@ export default function App() {
         <input className="search" placeholder="Caută" value={search} onChange={(e) => setSearch(e.target.value)} />
         {offline && <span className="offline">Offline</span>}
         <span className="user">{session.name}</span>
-        <button className="ghost" onClick={() => { session.clear(); setLogged(false); }}>Ieșire</button>
+        {session.isAdmin && <button className="ghost" onClick={() => setAdminOpen(!adminOpen)}>⚙ Administrare</button>}
+        <button className="ghost" onClick={() => { session.clear(); setAdminOpen(false); setAccounts([]); setFolderId(null); setMessages([]); setOpen(null); setLogged(false); }}>Ieșire</button>
       </header>
+
+      {adminOpen ? <Admin onClose={() => { setAdminOpen(false); void loadAccounts(); }} /> : <>
 
       <nav className="folders">
         {accounts.map((a) => (
@@ -191,6 +196,7 @@ export default function App() {
         ) : <p className="empty">Selectează un mesaj.</p>}
       </article>
 
+      </>}
       {draft && <Compose accounts={accounts} draft={draft} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -12,7 +12,7 @@ cu **necitite separate pentru fiecare coleg**.
 cd server
 npm install
 export MAIL_SECRET_KEY=... JWT_SECRET=...
-npm run admin -- add-user marius "Marius" <parola>
+npm run admin -- add-admin marius "Marius" <parola>   # primul administrator; restul din aplicație (Administrare)
 npm run admin -- add-gmail cont@gmail.com <parola-de-aplicatie> "Cont Gmail"
 npm run admin -- add-imap office@domeniu.ro <parola> mail.domeniu.ro mail.domeniu.ro "Office"
 npm run dev

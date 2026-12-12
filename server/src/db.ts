@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_folder_date ON messages(folder_id, date DESC);
 
+-- Which shared mailboxes each colleague may see. Admins see all of them.
+CREATE TABLE IF NOT EXISTS user_accounts (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, account_id)
+);
+
 -- The core feature: read state per colleague, independent of the IMAP \\Seen flag.
 CREATE TABLE IF NOT EXISTS reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

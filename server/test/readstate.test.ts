@@ -8,9 +8,10 @@ async function setup() {
   process.env.MAIL_SECRET_KEY = "test";
   db = openDb(":memory:");
   const hash = bcrypt.hashSync("pw", 4);
-  db.prepare("INSERT INTO users (username, display_name, password_hash) VALUES ('marius','Marius',?), ('ana','Ana',?)").run(hash, hash);
+  db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('marius','Marius',?,1), ('ana','Ana',?,0)").run(hash, hash);
   db.prepare("INSERT INTO accounts (name,email,imap_host,smtp_host,username,password_enc) VALUES ('Office','office@x.ro','i','s','u','x')").run();
   db.prepare("INSERT INTO folders (account_id,path,name,special_use) VALUES (1,'INBOX','Inbox','\\Inbox')").run();
+  db.prepare("INSERT INTO user_accounts (user_id, account_id) VALUES (2, 1)").run();
   db.prepare("INSERT INTO messages (folder_id,uid,subject,date) VALUES (1,1,'Ofertă','2026-12-01T10:00:00Z'), (1,2,'Factură','2026-12-02T10:00:00Z')").run();
   const app = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "corp" }) });
   const login = async (u: string) => (await app.inject({ method: "POST", url: "/api/login", payload: { username: u, password: "pw" } })).json().token;

@@ -1,4 +1,5 @@
 // Usage:
+//   npm run admin -- add-admin <username> "<Nume afișat>" <parolă>   (primul cont; restul se fac din aplicație)
 //   npm run admin -- add-user <username> "<Nume afișat>" <parolă>
 //   npm run admin -- add-gmail <email> <parolă-de-aplicație> "<Nume cont>"
 //   npm run admin -- add-imap <email> <parolă> <imap-host> <smtp-host> "<Nume cont>"
@@ -17,8 +18,10 @@ function addAccount(email: string, pass: string, imap: string, smtp: string, nam
 }
 
 switch (cmd) {
+  case "add-admin":
   case "add-user":
-    db.prepare("INSERT INTO users (username, display_name, password_hash) VALUES (?, ?, ?)").run(a[0], a[1], bcrypt.hashSync(a[2], 10));
+    db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES (?, ?, ?, ?)")
+      .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(a[2], 10), cmd === "add-admin" ? 1 : 0);
     console.log(`Utilizator adăugat: ${a[0]}`);
     break;
   case "add-gmail":
@@ -28,5 +31,5 @@ switch (cmd) {
     addAccount(a[0], a[1], a[2], a[3], a[4] ?? a[0]);
     break;
   default:
-    console.log("Comenzi: add-user, add-gmail, add-imap (vezi comentariul din src/admin.ts)");
+    console.log("Comenzi: add-admin, add-user, add-gmail, add-imap (vezi comentariul din src/admin.ts)");
 }

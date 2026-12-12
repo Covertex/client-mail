@@ -1,17 +1,24 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
-import type { Account, MessageFull, MessageRow } from "./api";
+import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, UserInput } from "./api";
 
-const USERS: Record<string, string> = { marius: "Marius", ana: "Ana", george: "George" };
+type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[] };
+let users: DemoUser[] = [
+  { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [] },
+  { id: 2, username: "ana", display_name: "Ana", is_admin: false, accountIds: [1, 2] },
+  { id: 3, username: "george", display_name: "George", is_admin: false, accountIds: [2, 3] },
+];
 let current: string | null = null;
+const me = () => users.find((u) => u.username === current);
+const allowed = () => { const u = me(); return new Set(u?.is_admin ? accounts.map((a) => a.id) : u?.accountIds ?? []); };
 
-const accounts = [
+let accounts: { id: number; name: string; email: string }[] = [
   { id: 1, name: "Office Covertex", email: "office@covertex.example" },
   { id: 2, name: "Comenzi Gmail", email: "comenzi@gmail.example" },
   { id: 3, name: "Contabilitate", email: "contabilitate@covertex.example" },
 ];
 const specials = ["\\Inbox", "\\Sent", "\\Trash"];
-const folders = accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j + 1, account_id: a.id, name: s.slice(1), special_use: s })));
+let folders = accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j + 1, account_id: a.id, name: s.slice(1), special_use: s })));
 
 const now = Date.now();
 const H = 3_600_000;
@@ -35,29 +42,29 @@ const msgs: Msg[] = sample.map(([folder_id, from, subject, body, hoursAgo], i) =
   has_attachments: subject.startsWith("Factura") ? 1 : 0, flagged: 0, is_read: 0, message_id: `<demo${i}@covertex>`,
 }));
 // Who has read what: the whole point of the app. Ana already read two mails.
-const reads = new Map<string, Map<number, string>>(Object.keys(USERS).map((u) => [u, new Map()]));
+const reads = new Map<string, Map<number, string>>(users.map((u) => [u.username, new Map()]));
 reads.get("ana")!.set(3, new Date(now - 4 * H).toISOString()).set(5, new Date(now - 40 * H).toISOString());
 reads.get("george")!.set(9, new Date(now - 2 * H).toISOString());
 
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 120));
-const mine = () => reads.get(current ?? "")!;
+const mine = () => { const k = current ?? ""; if (!reads.has(k)) reads.set(k, new Map()); return reads.get(k)!; };
 const ok = <T>(data: T) => delay({ data, offline: false });
 
-let name = "";
 export const session = {
   get token() { return current; },
-  get name() { return name; },
-  save(token: string, n: string) { current = token; name = n; },
-  clear() { current = null; name = ""; },
+  get name() { return me()?.display_name ?? ""; },
+  get isAdmin() { return !!me()?.is_admin; },
+  save(token: string) { current = token; },
+  clear() { current = null; },
 };
 
 export const api = {
   async login(username: string, _password: string) {
-    const u = username.trim().toLowerCase();
-    if (!USERS[u]) throw new Error("În demo intrați ca marius, ana sau george (orice parolă).");
-    return delay({ token: u, name: USERS[u] });
+    const u = users.find((x) => x.username === username.trim().toLowerCase());
+    if (!u) throw new Error(`Utilizatori în demo: ${users.map((x) => x.username).join(", ")} (orice parolă).`);
+    return delay({ token: u.username, name: u.display_name, isAdmin: u.is_admin });
   },
-  accounts: () => ok<Account[]>(accounts.map((a) => ({
+  accounts: () => ok<Account[]>(accounts.filter((a) => allowed().has(a.id)).sort((a, b) => a.name.localeCompare(b.name)).map((a) => ({
     ...a, last_error: null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
       ...f, unread: msgs.filter((m) => m.folder_id === f.id && !mine().has(m.id)).length,
@@ -69,8 +76,8 @@ export const api = {
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());
-    const readBy = Object.entries(USERS).filter(([u]) => reads.get(u)!.has(id))
-      .map(([u, n]) => ({ display_name: n, read_at: reads.get(u)!.get(id)! }))
+    const readBy = users.filter((u) => reads.get(u.username)?.has(id))
+      .map((u) => ({ display_name: u.display_name, read_at: reads.get(u.username)!.get(id)! }))
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
     return ok<MessageFull>({ ...m, body: { html: null, text: m.body }, readBy });
   },
@@ -85,6 +92,39 @@ export const api = {
       subject: mail.subject, body, date: new Date().toISOString(), snippet: body.slice(0, 120), has_attachments: 0, flagged: 0, is_read: 0, message_id: "" });
     mine().set(msgs.length, new Date().toISOString());
     return delay({ queued: false });
+  },
+};
+(api as any).admin = {
+  overview: () => delay({
+    accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null })),
+    users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds] })),
+  }),
+  async saveAccount(a: AccountInput, id?: number) {
+    if (id) { accounts = accounts.map((x) => (x.id === id ? { ...x, name: a.name, email: a.email } : x)); return delay({}); }
+    const nid = Math.max(0, ...accounts.map((x) => x.id)) + 1;
+    accounts.push({ id: nid, name: a.name, email: a.email });
+    const base = Math.max(0, ...folders.map((f) => f.id));
+    specials.forEach((sp, j) => folders.push({ id: base + j + 1, account_id: nid, name: sp.slice(1), special_use: sp }));
+    return delay({ id: nid });
+  },
+  async deleteAccount(id: number) {
+    accounts = accounts.filter((a) => a.id !== id);
+    folders = folders.filter((f) => f.account_id !== id);
+    users.forEach((u) => (u.accountIds = u.accountIds.filter((x) => x !== id)));
+    return delay({});
+  },
+  async saveUser(u: UserInput, id?: number) {
+    const username = u.username.trim().toLowerCase();
+    if (users.some((x) => x.username === username && x.id !== id)) throw new Error("Utilizatorul există deja");
+    if (id === me()?.id && !u.is_admin) throw new Error("Nu vă puteți scoate singur drepturile de administrator");
+    if (id) users = users.map((x) => (x.id === id ? { ...x, ...u, username } : x));
+    else users.push({ id: Math.max(...users.map((x) => x.id)) + 1, username, display_name: u.display_name, is_admin: u.is_admin, accountIds: u.accountIds });
+    return delay({});
+  },
+  async deleteUser(id: number) {
+    if (id === me()?.id) throw new Error("Nu vă puteți șterge propriul cont");
+    users = users.filter((x) => x.id !== id);
+    return delay({});
   },
 };
 export async function flushOutbox() { return 0; }
