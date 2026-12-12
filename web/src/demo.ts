@@ -88,8 +88,14 @@ export const api = {
       ...f, unread: msgs.filter((m) => m.folder_id === f.id && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
   }))),
-  messages: (folderId: number) => ok<MessageRow[]>(
-    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id)).sort((a, b) => b.date.localeCompare(a.date))
+  moreMessages: async () => delay([] as MessageRow[]),
+  async readAll(folderId: number) {
+    const ids = msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !mine().has(m.id)).map((m) => m.id);
+    ids.forEach((id) => mine().set(id, new Date().toISOString()));
+    return delay({ marked: ids.length });
+  },
+  messages: (folderId: number, unread = false) => ok<MessageRow[]>(
+    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
       .map(({ body: _b, html: _h, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0 }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;

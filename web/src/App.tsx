@@ -150,6 +150,10 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [confirmTake, setConfirmTake] = useState(false);
+  const [hasMore, setHasMore] = useState(false);
+  const [confirmAll, setConfirmAll] = useState(false);
+  const openIdRef = useRef<number | null>(null);
+  const loadedFolder = useRef<number | null>(null);
   // Bulk selection in the list. Actions only change this colleague's own view.
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [lastPick, setLastPick] = useState<number | null>(null);
@@ -163,12 +167,20 @@ export default function App() {
   }, []);
   const loadMessages = useCallback(async () => {
     if (folderId == null) return;
-    const r = await api.messages(folderId); setMessages(r.data); setOffline(r.offline);
-  }, [folderId]);
+    const r = await api.messages(folderId, onlyUnread);
+    // Keep the mail being read in the list even when the unread filter would drop it.
+    setMessages((prev) => {
+      const keep = openIdRef.current != null && loadedFolder.current === folderId && !r.data.some((m) => m.id === openIdRef.current) ? prev.filter((m) => m.id === openIdRef.current) : [];
+      loadedFolder.current = folderId;
+      return [...keep, ...r.data].sort((a, b) => b.date.localeCompare(a.date));
+    });
+    setHasMore(r.data.length >= 200); setOffline(r.offline);
+  }, [folderId, onlyUnread]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
-  useEffect(() => setConfirmTake(false), [open?.id]);
+  useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
+  useEffect(() => setConfirmAll(false), [folderId]);
   useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
@@ -241,6 +253,19 @@ export default function App() {
       ids.slice(a, b + 1).forEach((id) => (on ? next.add(id) : next.delete(id)));
     } else if (on) next.add(m.id); else next.delete(m.id);
     setSelected(next); setLastPick(m.id);
+  };
+  const loadMore = async () => {
+    if (folderId == null || !messages.length) return;
+    const more = await api.moreMessages(folderId, messages[messages.length - 1].date, onlyUnread);
+    setMessages((ms) => [...ms, ...more.filter((m) => !ms.some((x) => x.id === m.id))]);
+    setHasMore(more.length >= 200);
+  };
+  const readAll = async () => {
+    if (folderId == null) return;
+    const r = await api.readAll(folderId);
+    setConfirmAll(false);
+    void loadMessages(); void loadAccounts();
+    setToast(`${r.marked} mesaje marcate citite doar pentru dumneavoastră.`);
   };
   const allPicked = visible.length > 0 && visible.every((m) => selected.has(m.id));
   const bulkRead = async (read: boolean) => {
@@ -340,6 +365,9 @@ export default function App() {
             <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
             <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
           </>}
+          {selected.size === 0 && (folder?.unread ?? 0) > 0 && (confirmAll
+            ? <button onClick={() => void readAll()}>Sigur marcați {folder!.unread} mesaje citite?</button>
+            : <button onClick={() => setConfirmAll(true)} title="Doar pentru dumneavoastră">✓ Toate citite</button>)}
         </div>
         {visible.map((m) => (
           <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
@@ -355,7 +383,8 @@ export default function App() {
             </span>
           </div>
         ))}
-        {!visible.length && <p className="empty">Niciun mesaj.</p>}
+        {!visible.length && <p className="empty">{onlyUnread ? "Niciun mesaj necitit." : "Niciun mesaj."}</p>}
+        {hasMore && !search && <button className="ghost more" onClick={() => void loadMore()}>Încarcă mai multe…</button>}
       </section>
 
       <article className="reader">

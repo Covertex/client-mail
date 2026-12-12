@@ -66,4 +66,15 @@ describe("preferințe personale", () => {
     expect((await app.inject({ method: "DELETE", url: "/api/messages/2/claim", headers: h(marius) })).statusCode).toBe(200);
     expect((await app.inject({ url: "/api/folders/1/messages", headers: h(ana) })).json().find((m: any) => m.id === 2).claimed_by).toBeNull();
   });
+
+  it("filtrul Necitite vine de la server și „Toate citite” e doar pentru mine", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    await app.inject({ method: "POST", url: "/api/messages/read", headers: h(marius), payload: { ids: [2], read: true } });
+    const unread = async (t: string) => (await app.inject({ url: "/api/folders/1/messages?unread=1", headers: h(t) })).json().map((m: any) => m.id);
+    expect(await unread(marius)).toEqual([1]);
+    expect((await app.inject({ method: "POST", url: "/api/folders/1/read-all", headers: h(marius) })).json().marked).toBe(1);
+    expect(await unread(marius)).toEqual([]);
+    expect(await unread(ana)).toEqual([2, 1]);
+  });
 });

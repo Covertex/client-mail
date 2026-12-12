@@ -146,3 +146,4 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .row .pick { position: absolute; left: 10px; top: 10px; margin: 0; }
 .row.picked { background: #e8f1fb; }
 .row.unread { padding-left: 31px !important; }
+.more { display: block; margin: 10px auto; color: var(--blue); }

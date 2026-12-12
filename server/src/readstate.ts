@@ -26,7 +26,7 @@ export function unreadCounts(db: DB, userId: number) {
     .all(userId, userId) as { folder_id: number; unread: number }[];
 }
 
-export function listMessages(db: DB, userId: number, folderId: number, limit = 50, before?: string) {
+export function listMessages(db: DB, userId: number, folderId: number, limit = 50, before?: string, unreadOnly = false) {
   return db
     .prepare(
       `SELECT m.id, m.subject, m.from_addr, m.to_addr, m.date, m.snippet,
@@ -39,6 +39,7 @@ export function listMessages(db: DB, userId: number, folderId: number, limit = 5
        LEFT JOIN users cu ON cu.id = c.user_id
        WHERE m.folder_id = ? AND (? IS NULL OR m.date < ?)
          AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)
+         ${unreadOnly ? "AND r.message_id IS NULL" : ""}
        ORDER BY m.date DESC
        LIMIT ?`
     )
@@ -87,4 +88,13 @@ export function release(db: DB, userId: number, messageId: number, isAdmin: bool
   if (cur.user_id !== userId && !isAdmin) return false;
   db.prepare("DELETE FROM claims WHERE message_id = ?").run(messageId);
   return true;
+}
+
+// "Toate citite": marks every message of a folder read for this colleague only.
+export function markFolderRead(db: DB, userId: number, folderId: number) {
+  return db.prepare(
+    `INSERT OR IGNORE INTO reads (user_id, message_id)
+     SELECT ?, m.id FROM messages m
+     WHERE m.folder_id = ? AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)`
+  ).run(userId, folderId, userId).changes;
 }

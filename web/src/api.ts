@@ -53,7 +53,12 @@ export const api = {
   login: (username: string, password: string) =>
     call<{ token: string; name: string; isAdmin: boolean }>("/api/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   accounts: () => cached<Account[]>("accounts", "/api/accounts"),
-  messages: (folderId: number) => cached<MessageRow[]>(`folder:${folderId}`, `/api/folders/${folderId}/messages?limit=200`),
+  // Newest 200; "unread" filters on the server so older unread mails are found too.
+  messages: (folderId: number, unread = false) =>
+    cached<MessageRow[]>(`folder:${folderId}${unread ? ":u" : ""}`, `/api/folders/${folderId}/messages?limit=200${unread ? "&unread=1" : ""}`),
+  moreMessages: (folderId: number, before: string, unread = false) =>
+    call<MessageRow[]>(`/api/folders/${folderId}/messages?limit=200&before=${encodeURIComponent(before)}${unread ? "&unread=1" : ""}`),
+  readAll: (folderId: number) => call<{ marked: number }>(`/api/folders/${folderId}/read-all`, { method: "POST", body: "{}" }),
   message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
   // "Delete for me": hidden only for this colleague, never deleted on the mail server.

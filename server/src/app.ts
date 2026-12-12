@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { claim, getClaim, type Claim, listMessages, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { claim, getClaim, type Claim, listMessages, markFolderRead, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -103,10 +103,17 @@ export function buildApp(db: DB, opts: Opts) {
 
     priv.get("/api/folders/:id/messages", async (req, reply) => {
       const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
-      const { before, limit } = z.object({ before: z.string().optional(), limit: z.coerce.number().max(200).default(50) }).parse(req.query);
+      const { before, limit, unread } = z.object({ before: z.string().optional(), limit: z.coerce.number().max(200).default(50), unread: z.coerce.number().default(0) }).parse(req.query);
       const acc = folderAccount(db, id);
       if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
-      return listMessages(db, req.user.id, id, limit, before);
+      return listMessages(db, req.user.id, id, limit, before, unread === 1);
+    });
+
+    priv.post("/api/folders/:id/read-all", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const acc = folderAccount(db, id);
+      if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
+      return { marked: markFolderRead(db, req.user.id, id) };
     });
 
     priv.get("/api/messages/:id", async (req, reply) => {
