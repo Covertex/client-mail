@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { SignatureFields, emptySignature } from "./Signature";
-import { api, type AccountInput, type AdminAccount, type AdminUser, type UserInput } from "./backend";
+import { api, type Account, type AccountInput, type AdminAccount, type AdminUser, type Rule, type UserInput } from "./backend";
 
 // Presets so the admin only types the address and password.
 const PRESETS: Record<string, Partial<AccountInput>> = {
@@ -116,6 +116,56 @@ function AiSettings() {
   );
 }
 
+// Automatic rules: "mail from X goes to folder Y". They move mail in the real
+// mailbox, so they act for every colleague; that's why only admins set them.
+function Rules() {
+  const [rules, setRules] = useState<Rule[]>([]);
+  const [accs, setAccs] = useState<Account[]>([]);
+  const [r, setR] = useState<{ account_id: number; field: Rule["field"]; contains: string; folder_path: string }>({ account_id: 0, field: "from", contains: "", folder_path: "" });
+  const [msg, setMsg] = useState("");
+  const load = () => api.admin.rules().then(setRules).catch((e) => setMsg(e.message));
+  useEffect(() => { void load(); void api.accounts().then((x) => { setAccs(x.data); if (x.data[0]) setR((c) => ({ ...c, account_id: x.data[0].id })); }); }, []);
+  const acc = accs.find((a) => a.id === r.account_id);
+  const own = (acc?.folders ?? []).filter((f) => f.special_use !== "\\Inbox" && f.special_use !== "\\Sent" && f.special_use !== "\\Drafts");
+  const FIELD = { from: "De la", subject: "Subiectul", to: "Către" } as const;
+  return (
+    <section>
+      <div className="sec-head"><h3>Reguli automate</h3></div>
+      <p className="muted">Mailurile noi care se potrivesc sunt mutate automat în dosarul ales, în căsuța de mail, deci pentru toți colegii. Dosarele noi le creați din lista din stânga (butonul + de lângă cont).</p>
+      <table>
+        <thead><tr><th>Cont</th><th>Condiție</th><th>Mută în</th><th /></tr></thead>
+        <tbody>
+          {rules.map((x) => (
+            <tr key={x.id}>
+              <td>{accs.find((a) => a.id === x.account_id)?.name}</td>
+              <td>{FIELD[x.field]} conține „{x.contains}”</td>
+              <td>{x.folder_path}</td>
+              <td className="row-btns">
+                <button title="Aplică regula și pe mailurile care sunt deja în Inbox" onClick={async () => { try { const z = await api.admin.runRule(x.id); setMsg(`${z.moved} mailuri mutate.`); } catch (e) { setMsg((e as Error).message); } }}>Aplică acum</button>
+                <DeleteButton onConfirm={async () => { await api.admin.deleteRule(x.id); await load(); }} />
+              </td>
+            </tr>
+          ))}
+          {!rules.length && <tr><td colSpan={4} className="muted">Nicio regulă.</td></tr>}
+        </tbody>
+      </table>
+      <form className="form rule-form" onSubmit={async (e) => {
+        e.preventDefault();
+        try { await api.admin.addRule(r); setR({ ...r, contains: "" }); setMsg("Regulă adăugată."); await load(); } catch (x) { setMsg((x as Error).message); }
+      }}>
+        <label>Cont <select value={r.account_id} onChange={(e) => setR({ ...r, account_id: Number(e.target.value), folder_path: "" })}>{accs.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+        <label>Dacă <select value={r.field} onChange={(e) => setR({ ...r, field: e.target.value as Rule["field"] })}>
+          <option value="from">De la</option><option value="subject">Subiectul</option><option value="to">Către</option></select></label>
+        <label>conține <input value={r.contains} onChange={(e) => setR({ ...r, contains: e.target.value })} placeholder="ex: emag.ro sau Factura" /></label>
+        <label>Mută în <select value={r.folder_path} onChange={(e) => setR({ ...r, folder_path: e.target.value })}>
+          <option value="">— alegeți dosarul —</option>{own.map((f) => <option key={f.id} value={f.path}>{f.path}</option>)}</select></label>
+        <div className="row-btns"><button className="primary" disabled={!r.contains.trim() || !r.folder_path}>Adaugă regula</button></div>
+        {msg && <p>{msg}</p>}
+      </form>
+    </section>
+  );
+}
+
 // Fresh start: everything received before a date counts as read, for all colleagues.
 function ReadBefore({ accounts }: { accounts: AdminAccount[] }) {
   const lastFriday = () => {
@@ -221,6 +271,8 @@ export default function Admin({ onClose }: { onClose: () => void }) {
         </table>
         {err && <p className="error">{err}</p>}
       </section>
+
+      <Rules />
 
       <ReadBefore accounts={data.accounts} />
 

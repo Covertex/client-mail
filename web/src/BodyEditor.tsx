@@ -7,6 +7,7 @@ export interface BodyEditorHandle {
   html(): string;
   text(): string;
   setReply(html: string): void;      // AI draft goes in the reply area at the top
+  replyHtml(): string;
   setSignature(html: string | null): void;
   exec(cmd: string): void;
 }
@@ -21,6 +22,7 @@ export const BodyEditor = forwardRef<BodyEditorHandle, { initialHtml: string }>(
   useImperativeHandle(ref, () => ({
     html: () => doc().body.innerHTML,
     text: () => doc().body.innerText,
+    replyHtml: () => byId("raspuns")?.innerHTML ?? doc().body.innerHTML,
     setReply(html) {
       let r = byId("raspuns");
       if (!r) { r = doc().createElement("div"); r.id = "raspuns"; doc().body.prepend(r); }

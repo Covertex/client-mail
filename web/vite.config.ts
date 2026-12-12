@@ -20,7 +20,7 @@ export default defineConfig(({ mode }) => ({
             display: "standalone",
             icons: [{ src: "icon.svg", sizes: "any", type: "image/svg+xml" }],
           },
-          workbox: { navigateFallback: "/index.html", navigateFallbackDenylist: [/^\/api\//] },
+          workbox: { navigateFallback: "/index.html", navigateFallbackDenylist: [/^\/api\//], importScripts: ["push-sw.js"] },
         }),
       ],
   build: mode === "demo" ? { outDir: "dist-demo" } : {},

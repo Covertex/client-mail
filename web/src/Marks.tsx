@@ -9,7 +9,7 @@ export function CategoryPills({ names, all }: { names: string; all: Category[] }
   return <span className="pills">{list.map((n) => <span key={n} className="pill" style={{ background: all.find((c) => c.name === n)?.color ?? "#888" }}>{n}</span>)}</span>;
 }
 
-function Popover({ label, title, children }: { label: React.ReactNode; title: string; children: (close: () => void) => React.ReactNode }) {
+export function Popover({ label, title, children }: { label: React.ReactNode; title: string; children: (close: () => void) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {

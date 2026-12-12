@@ -34,6 +34,31 @@ function addr(list?: { name?: string; address?: string }[]) {
   return (list ?? []).map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(", ");
 }
 
+export type NewMailHook = (accountId: number, mails: { uid: number; from: string; subject: string; date: string }[]) => void;
+let onNewMail: NewMailHook | undefined;
+export const setNewMailHook = (h: NewMailHook) => { onNewMail = h; };
+
+// Automatic rules: "mail from X goes to folder Y". They act on the real mailbox,
+// so the mail moves for everyone, as in Outlook with a shared mailbox.
+async function applyRules(db: DB, client: ImapFlow, accountId: number, folderId: number, mails: { uid: number; from: string; to: string; subject: string }[]) {
+  const rules = db.prepare("SELECT field, contains, folder_path FROM rules WHERE account_id = ? AND enabled = 1 ORDER BY id").all(accountId) as { field: "from" | "to" | "subject"; contains: string; folder_path: string }[];
+  const moved = new Set<number>();
+  if (!rules.length) return moved;
+  const byTarget = new Map<string, number[]>();
+  for (const m of mails) {
+    const r = rules.find((r) => (m[r.field] ?? "").toLowerCase().includes(r.contains.toLowerCase()));
+    if (r) byTarget.set(r.folder_path, [...(byTarget.get(r.folder_path) ?? []), m.uid]);
+  }
+  for (const [path, uids] of byTarget) {
+    try {
+      await client.messageMove(uids.join(","), path, { uid: true });
+      const del = db.prepare("DELETE FROM messages WHERE folder_id = ? AND uid = ?");
+      uids.forEach((u) => { del.run(folderId, u); moved.add(u); });
+    } catch { /* folder gone: leave the mail in the inbox */ }
+  }
+  return moved;
+}
+
 export async function syncAccount(db: DB, acc: AccountRow) {
   const client = imapClient(acc);
   try {
@@ -42,12 +67,15 @@ export async function syncAccount(db: DB, acc: AccountRow) {
     for (const box of boxes) {
       const isInbox = box.path.toUpperCase() === "INBOX";
       const special = isInbox ? "\\Inbox" : box.specialUse;
-      if (!special || !WANTED.has(special)) continue;
+      // Standard folders plus the user's own folders (Gmail labels included);
+      // skip Gmail's "All mail"/"Important"/"Starred" and non-selectable parents.
+      const own = !special && !box.flags?.has("\\Noselect") && !box.flags?.has("\\NonExistent");
+      if (!own && (!special || !WANTED.has(special))) continue;
 
       db.prepare(
         `INSERT INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, ?)
          ON CONFLICT(account_id, path) DO UPDATE SET name = excluded.name, special_use = excluded.special_use`
-      ).run(acc.id, box.path, box.name, special);
+      ).run(acc.id, box.path, box.name, special ?? null);
       const folder = db
         .prepare("SELECT id, uid_validity, last_uid FROM folders WHERE account_id = ? AND path = ?")
         .get(acc.id, box.path) as { id: number; uid_validity: string | null; last_uid: number };
@@ -75,6 +103,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         let maxUid = folder.last_uid;
+        const arrived: { uid: number; from: string; to: string; subject: string; date: string }[] = [];
         if (fresh.length) {
           for await (const msg of client.fetch(fresh, { uid: true, envelope: true, flags: true, bodyStructure: true }, { uid: true })) {
             const env = msg.envelope;
@@ -85,7 +114,13 @@ export async function syncAccount(db: DB, acc: AccountRow) {
               null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0
             );
             maxUid = Math.max(maxUid, msg.uid);
+            arrived.push({ uid: msg.uid, from: addr(env?.from), to: addr(env?.to), subject: env?.subject ?? "", date: new Date(env?.date ?? Date.now()).toISOString() });
           }
+        }
+        // New mail in the inbox (not the first download): rules, then notifications.
+        if (isInbox && folder.last_uid > 0 && arrived.length) {
+          const moved = await applyRules(db, client, acc.id, folder.id, arrived);
+          onNewMail?.(acc.id, arrived.filter((m) => !moved.has(m.uid)));
         }
         // Drop messages deleted on the server (e.g. by someone using webmail).
         if (folder.last_uid > 0) {
@@ -183,4 +218,48 @@ export function startSyncLoop(db: DB, intervalMs = 60_000) {
   };
   tick();
   return setInterval(tick, intervalMs);
+}
+
+// Moves mail to another folder of the same mailbox, on the mail server. Local rows
+// keep their id (and so everyone's read state, flags and claims) when the server
+// reports the new UIDs.
+export async function moveMessages(db: DB, ids: number[], targetFolderId: number) {
+  const target = db.prepare("SELECT id, account_id, path FROM folders WHERE id = ?").get(targetFolderId) as { id: number; account_id: number; path: string };
+  const rows = db.prepare(`SELECT m.id, m.uid, f.id AS folder_id, f.path, f.account_id FROM messages m JOIN folders f ON f.id = m.folder_id
+    WHERE m.id IN (${ids.map(() => "?").join(",")})`).all(...ids) as { id: number; uid: number; folder_id: number; path: string; account_id: number }[];
+  const bySource = new Map<string, typeof rows>();
+  for (const r of rows) if (r.account_id === target.account_id && r.folder_id !== target.id) bySource.set(r.path, [...(bySource.get(r.path) ?? []), r]);
+  if (!bySource.size) return 0;
+  const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(target.account_id) as AccountRow;
+  const client = imapClient(acc);
+  await client.connect();
+  let n = 0;
+  try {
+    for (const [path, list] of bySource) {
+      const lock = await client.getMailboxLock(path);
+      try {
+        const res = await client.messageMove(list.map((r) => r.uid).join(","), target.path, { uid: true });
+        db.transaction(() => {
+          for (const r of list) {
+            const newUid = res && res.uidMap?.get(r.uid);
+            if (newUid) db.prepare("UPDATE OR REPLACE messages SET folder_id = ?, uid = ? WHERE id = ?").run(target.id, newUid, r.id);
+            else db.prepare("DELETE FROM messages WHERE id = ?").run(r.id); // comes back with the next sync
+            n++;
+          }
+        })();
+      } finally { lock.release(); }
+    }
+  } finally { await client.logout().catch(() => {}); }
+  return n;
+}
+
+export async function createFolder(db: DB, accountId: number, name: string) {
+  const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(accountId) as AccountRow;
+  const client = imapClient(acc);
+  await client.connect();
+  try {
+    const r = await client.mailboxCreate(name);
+    db.prepare("INSERT OR IGNORE INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, NULL)").run(accountId, r.path, name);
+    return db.prepare("SELECT id, path, name FROM folders WHERE account_id = ? AND path = ?").get(accountId, r.path) as { id: number; path: string; name: string };
+  } finally { await client.logout().catch(() => {}); }
 }

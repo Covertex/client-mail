@@ -1,12 +1,15 @@
 import { openDb } from "./db.js";
 import { buildApp } from "./app.js";
-import { startSyncLoop } from "./sync.js";
+import { setNewMailHook, startSyncLoop } from "./sync.js";
+import { notifyNewMail } from "./push.js";
 
 const db = openDb(process.env.DB_FILE ?? "data/mail.db");
 const secret = process.env.JWT_SECRET;
 if (!secret) throw new Error("JWT_SECRET is not set");
 
 const app = buildApp(db, { jwtSecret: secret });
+// Notify colleagues about mail that just arrived (not about old mail on first download).
+setNewMailHook((accountId, mails) => void notifyNewMail(db, accountId, mails.filter((m) => Date.now() - new Date(m.date).getTime() < 86400_000)).catch(() => {}));
 startSyncLoop(db, Number(process.env.SYNC_INTERVAL_MS ?? 60_000));
 // Mails left "sending" by a restart go out again.
 db.prepare("UPDATE outbox SET status = 'waiting' WHERE status = 'sending'").run();

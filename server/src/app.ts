@@ -5,7 +5,8 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { loadAttachments, loadBody, syncAccount, type AccountRow } from "./sync.js";
+import { createFolder, loadAttachments, loadBody, moveMessages, syncAccount, type AccountRow } from "./sync.js";
+import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
@@ -23,6 +24,8 @@ interface Opts {
   loadBody?: typeof loadBody;
   loadAttachments?: typeof loadAttachments;
   undoSeconds?: number;
+  moveMessages?: typeof moveMessages;
+  createFolder?: typeof createFolder;
   sendMail?: typeof sendMail;
   syncAccount?: typeof syncAccount;
   draftReply?: typeof draftReply;
@@ -35,6 +38,8 @@ export function buildApp(db: DB, opts: Opts) {
   const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024 });
   const getBody = opts.loadBody ?? loadBody;
   const getAttachments = opts.loadAttachments ?? loadAttachments;
+  const move = opts.moveMessages ?? moveMessages;
+  const mkFolder = opts.createFolder ?? createFolder;
   const send = opts.sendMail ?? sendMail;
   const sync = opts.syncAccount ?? syncAccount;
   const draft = opts.draftReply ?? draftReply;
@@ -187,6 +192,51 @@ export function buildApp(db: DB, opts: Opts) {
       if (f.flagged) where.push("um.flagged = 1");
       if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
       return queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed });
+    });
+
+    // Move to a folder / new folder: these change the real mailbox, for everyone.
+    priv.post("/api/messages/move", async (req, reply) => {
+      const m = z.object({ ids: z.array(z.number()).min(1).max(1000), folderId: z.number() }).parse(req.body);
+      const allowed = allowedAccounts(db, req.user.id);
+      const target = folderAccount(db, m.folderId);
+      if (target === undefined || !allowed.has(target)) return forbidden(reply);
+      const ids = m.ids.filter((id) => messageAccount(db, id) === target);
+      if (!ids.length) return reply.code(400).send({ error: "Mailurile se pot muta doar în dosare ale aceluiași cont" });
+      return { moved: await move(db, ids, m.folderId) };
+    });
+    priv.post("/api/accounts/:id/folders", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const { name } = z.object({ name: z.string().trim().min(1).max(100).regex(/^[^\/*%"]+$/, "Nume de dosar nepermis") }).parse(req.body);
+      if (!allowedAccounts(db, req.user.id).has(id)) return forbidden(reply);
+      return mkFolder(db, id, name);
+    });
+
+    // Reply templates, shared by the team.
+    priv.get("/api/templates", async () => db.prepare("SELECT t.id, t.name, t.html, u.display_name AS author FROM templates t LEFT JOIN users u ON u.id = t.created_by ORDER BY t.name").all());
+    priv.post("/api/templates", async (req) => {
+      const t = z.object({ name: z.string().trim().min(1).max(100), html: z.string().max(200_000) }).parse(req.body);
+      return { id: Number(db.prepare("INSERT INTO templates (name, html, created_by) VALUES (?, ?, ?)").run(t.name, t.html, req.user.id).lastInsertRowid) };
+    });
+    priv.delete("/api/templates/:id", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const t = db.prepare("SELECT created_by FROM templates WHERE id = ?").get(id) as { created_by: number | null } | undefined;
+      if (!t) return { ok: true };
+      if (t.created_by !== req.user.id && !isAdmin(db, req.user.id)) return reply.code(403).send({ error: "Doar autorul sau un administrator poate șterge șablonul" });
+      db.prepare("DELETE FROM templates WHERE id = ?").run(id);
+      return { ok: true };
+    });
+
+    // New-mail notifications on this device.
+    priv.get("/api/push/key", async () => ({ publicKey: vapidKeys(db).publicKey }));
+    priv.post("/api/push/subscribe", async (req) => {
+      const sub = z.object({ endpoint: z.string().url().max(2000), keys: z.object({ p256dh: z.string().max(500), auth: z.string().max(500) }) }).parse(req.body);
+      saveSubscription(db, req.user.id, sub);
+      return { ok: true };
+    });
+    priv.post("/api/push/unsubscribe", async (req) => {
+      const { endpoint } = z.object({ endpoint: z.string().max(2000) }).parse(req.body);
+      db.prepare("DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?").run(endpoint, req.user.id);
+      return { ok: true };
     });
 
     // Flag, categories and "amintește-mi": personal, colleagues don't see them.
@@ -450,6 +500,32 @@ export function buildApp(db: DB, opts: Opts) {
         const visible = isAdminUser ? (db.prepare("SELECT id FROM accounts").all() as { id: number }[]).map((r) => r.id) : ids;
         applyCutoffsForUser(db, userId, visible.filter((a) => !before.has(a)));
       };
+
+      // Automatic rules (admin only, because they move mail for everyone).
+      adm.get("/api/admin/rules", async () => db.prepare("SELECT id, account_id, field, contains, folder_path, enabled FROM rules ORDER BY account_id, id").all());
+      const ruleBody = z.object({ account_id: z.number(), field: z.enum(["from", "subject", "to"]), contains: z.string().trim().min(2).max(200), folder_path: z.string().min(1).max(300) });
+      adm.post("/api/admin/rules", async (req, reply) => {
+        const r = ruleBody.parse(req.body);
+        if (!db.prepare("SELECT 1 FROM folders WHERE account_id = ? AND path = ?").get(r.account_id, r.folder_path)) return reply.code(400).send({ error: "Dosarul nu există în acest cont" });
+        return { id: Number(db.prepare("INSERT INTO rules (account_id, field, contains, folder_path, created_by) VALUES (?, ?, ?, ?, ?)").run(r.account_id, r.field, r.contains, r.folder_path, req.user.id).lastInsertRowid) };
+      });
+      adm.delete("/api/admin/rules/:id", async (req) => {
+        const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+        db.prepare("DELETE FROM rules WHERE id = ?").run(id);
+        return { ok: true };
+      });
+      // Apply a rule to the mail already in the inbox.
+      adm.post("/api/admin/rules/:id/run", async (req, reply) => {
+        const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+        const r = db.prepare("SELECT account_id, field, contains, folder_path FROM rules WHERE id = ?").get(id) as { account_id: number; field: string; contains: string; folder_path: string } | undefined;
+        if (!r) return reply.code(404).send({ error: "Regula nu există" });
+        const col = { from: "from_addr", to: "to_addr", subject: "subject" }[r.field]!;
+        const target = db.prepare("SELECT id FROM folders WHERE account_id = ? AND path = ?").get(r.account_id, r.folder_path) as { id: number } | undefined;
+        if (!target) return reply.code(400).send({ error: "Dosarul nu mai există" });
+        const ids = (db.prepare(`SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE f.account_id = ? AND f.special_use = '\\Inbox' AND m.${col} LIKE ?`)
+          .all(r.account_id, `%${r.contains}%`) as { id: number }[]).map((x) => x.id);
+        return { moved: ids.length ? await move(db, ids, target.id) : 0 };
+      });
 
       adm.get("/api/admin/read-before", async () => readCutoffs(db));
       adm.post("/api/admin/read-before", async (req) => {

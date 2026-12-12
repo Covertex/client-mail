@@ -114,6 +114,32 @@ CREATE TABLE IF NOT EXISTS user_categories (
   PRIMARY KEY (user_id, name)
 );
 
+-- Automatic rules on incoming mail (shared: they move mail in the real mailbox).
+CREATE TABLE IF NOT EXISTS rules (
+  id INTEGER PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  field TEXT NOT NULL,            -- from | subject | to
+  contains TEXT NOT NULL,
+  folder_path TEXT NOT NULL,      -- move to this folder
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- Reply templates, shared by the team.
+CREATE TABLE IF NOT EXISTS templates (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  html TEXT NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- Browser push subscriptions for new-mail notifications.
+CREATE TABLE IF NOT EXISTS push_subs (
+  endpoint TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  keys TEXT NOT NULL
+);
+
 -- Mails waiting to be sent (undo window or scheduled time).
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY,

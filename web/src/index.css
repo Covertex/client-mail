@@ -194,3 +194,12 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .cat-row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
 .cat-row input[type=color] { width: 36px; height: 28px; padding: 0; border: none; }
 .cat-row input:not([type=color]) { flex: 1; }
+.add-folder { margin-left: auto; padding: 0 6px; opacity: 0; color: var(--blue); }
+.account-name:hover .add-folder { opacity: 1; }
+@media (hover: none) { .add-folder { opacity: 1; } }
+.new-folder { display: flex; gap: 4px; padding: 2px 8px 6px 20px; }
+.new-folder input { flex: 1; min-width: 0; font-size: 12px; }
+.new-folder button { font-size: 12px; padding: 2px 6px; }
+.tpl-row { display: flex; justify-content: space-between; }
+.tpl-row > button:first-child { flex: 1; text-align: left; }
+.bell { color: #fff; font-size: 16px; }

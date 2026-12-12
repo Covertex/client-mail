@@ -3,14 +3,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
-import { CategoryEditor, CategoryMenu, CategoryPills, RemindMenu, threadKey, type Category } from "./Marks";
+import { CategoryEditor, CategoryMenu, CategoryPills, Popover, RemindMenu, threadKey, type Category } from "./Marks";
+import { disablePush, enablePush, pushState } from "./Notify";
 import { AddressInput, downloadAttachment, formatSize, readFile, type NewFile } from "./ComposeExtras";
-import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Scheduled, type SearchFilters, type Signature } from "./backend";
+import { api, DEMO, flushOutbox, session, type Account, type Folder, type MessageFull, type Template, type MessageRow, type Scheduled, type SearchFilters, type Signature } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
   "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
 };
 const FOLDER_ORDER = ["\\Inbox", "\\Sent", "\\Drafts", "\\Junk", "\\Trash"];
+// Standard folders first (Inbox, Trimise…), then your own folders alphabetically.
+const rank = (f: Folder) => (f.special_use && FOLDER_ORDER.includes(f.special_use) ? FOLDER_ORDER.indexOf(f.special_use) : 10);
+const sortFolders = (list: Folder[]) => [...list].sort((x, y) => rank(x) - rank(y) || x.path.localeCompare(y.path, "ro"));
 
 function formatDate(iso: string) {
   const d = new Date(iso);
@@ -75,6 +79,51 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
   );
 }
 
+// "Mută în dosar": changes the real mailbox, so colleagues see the mail moved too.
+function MoveMenu({ folders, current, onMove }: { folders: Folder[]; current?: number; onMove: (f: Folder) => void }) {
+  return (
+    <Popover label="📁 Mută" title="Mută în alt dosar (se mută pentru toți colegii)">
+      {(close) => <>
+        <p className="muted small">Se mută în căsuța de mail, deci și pentru colegi.</p>
+        {sortFolders(folders).filter((f) => f.id !== current).map((f) => (
+          <button key={f.id} className="ghost" onClick={() => { close(); onMove(f); }}>{FOLDER_LABELS[f.special_use ?? ""] ?? f.path}</button>
+        ))}
+      </>}
+    </Popover>
+  );
+}
+
+// Team templates: insert into the reply, or save the current text as a new one.
+function TemplateMenu({ onInsert, getHtml }: { onInsert: (html: string) => void; getHtml: () => string }) {
+  const [list, setList] = useState<Template[] | null>(null);
+  const [name, setName] = useState(""); const [err, setErr] = useState("");
+  const load = () => api.templates().then(setList).catch((e) => setErr((e as Error).message));
+  return (
+    <span onMouseDown={() => { if (!list) void load(); }}>
+      <Popover label="📄 Șabloane" title="Șabloane de răspuns, comune pentru echipă">
+        {(close) => <>
+          {!list && <span className="muted">Se încarcă…</span>}
+          {list?.length === 0 && <span className="muted">Niciun șablon încă.</span>}
+          {list?.map((t) => (
+            <span key={t.id} className="tpl-row">
+              <button className="ghost" onClick={() => { onInsert(t.html); close(); }} title={t.author ? `de ${t.author}` : ""}>{t.name}</button>
+              <button className="ghost" title="Șterge șablonul" onClick={async () => { await api.deleteTemplate(t.id).catch((e) => setErr((e as Error).message)); void load(); }}>✕</button>
+            </span>
+          ))}
+          <div className="row-btns">
+            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Nume șablon nou" />
+            <button disabled={!name.trim()} title="Salvează textul scris acum ca șablon" onClick={async () => {
+              try { await api.saveTemplate(name.trim(), getHtml()); setName(""); void load(); } catch (e) { setErr((e as Error).message); }
+            }}>Salvează</button>
+          </div>
+          <span className="muted small">Salvează textul de sus (fără semnătură și fără mailul original).</span>
+          {err && <span className="error">{err}</span>}
+        </>}
+      </Popover>
+    </span>
+  );
+}
+
 function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: Sent | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [withSig, setWithSig] = useState(!!signature);
@@ -110,6 +159,7 @@ function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts:
           {tool("bold", <b>B</b>, "Îngroșat")}{tool("italic", <i>I</i>, "Cursiv")}{tool("underline", <u>U</u>, "Subliniat")}
           {tool("insertUnorderedList", "• Listă", "Listă")}
           <button type="button" title="Atașează fișiere" onClick={() => fileInput.current?.click()}>📎 Atașează</button>
+          <TemplateMenu getHtml={() => editor.current?.replyHtml() ?? ""} onInsert={(html) => editor.current?.setReply(html)} />
           <input ref={fileInput} type="file" multiple hidden onChange={async (e) => {
             const list = await Promise.all([...(e.target.files ?? [])].map(readFile));
             setFiles((f) => [...f, ...list]); e.target.value = "";
@@ -206,6 +256,9 @@ export default function App() {
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [searchTick, setSearchTick] = useState(0);
+  const [newFolder, setNewFolder] = useState<{ accountId: number; name: string } | null>(null);
+  const [push, setPush] = useState<"on" | "off" | "blocked" | "unsupported">("off");
+  useEffect(() => { if (!DEMO) void pushState().then(setPush).catch(() => {}); }, []);
   const [filters, setFilters] = useState<SearchFilters>({});
   const [results, setResults] = useState<MessageRow[] | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
@@ -339,6 +392,18 @@ export default function App() {
       if (view?.snoozed && m.remindAt === null) setSearchTick((t) => t + 1);
     }
   };
+  const moveTo = async (ids: number[], f: Folder) => {
+    try {
+      const r = await api.move(ids, f.id);
+      setMessages((ms) => ms.filter((x) => !ids.includes(x.id)));
+      setResults((rs) => rs && rs.filter((x) => !ids.includes(x.id)));
+      if (open && ids.includes(open.id)) setOpen(null);
+      setSelected(new Set());
+      setToast(`${r.moved} ${r.moved === 1 ? "mesaj mutat" : "mesaje mutate"} în ${FOLDER_LABELS[f.special_use ?? ""] ?? f.path}.`);
+      void loadAccounts();
+    } catch (e) { setToast((e as Error).message); }
+  };
+  const accountFolders = (messageFolderId?: number) => accounts.find((a) => a.folders.some((f) => f.id === messageFolderId))?.folders ?? [];
   const rowOf = (id: number) => results?.find((x) => x.id === id) ?? messages.find((x) => x.id === id);
   const pick = (m: MessageRow, shift: boolean) => {
     const ids = visible.map((x) => x.id);
@@ -430,6 +495,16 @@ export default function App() {
           )}
         </span>
         {offline && <span className="offline">Offline</span>}
+        {push !== "unsupported" && (
+          <button className="ghost bell" title={push === "on" ? "Notificări pornite pe acest dispozitiv (clic pentru oprire)" : push === "blocked" ? "Notificările sunt blocate în setările browserului" : "Pornește notificările pentru mailuri noi"}
+            onClick={async () => {
+              try {
+                if (push === "on") { await disablePush(); setToast("Notificări oprite pe acest dispozitiv."); }
+                else { await enablePush(); setToast("Notificări pornite pe acest dispozitiv."); }
+                setPush(await pushState());
+              } catch (e) { setToast((e as Error).message); }
+            }}>{push === "on" ? "🔔" : "🔕"}</button>
+        )}
         <span className="user">{session.name}</span>
         {session.isAdmin && <button className="ghost" onClick={() => setAdminOpen(!adminOpen)}>⚙ Administrare</button>}
         <button className="ghost" onClick={() => { session.clear(); setAdminOpen(false); setAccounts([]); setFolderId(null); setMessages([]); setOpen(null); setLogged(false); }}>Ieșire</button>
@@ -468,6 +543,7 @@ export default function App() {
             onDrop={(e) => { e.preventDefault(); if (dragId !== null && dragId !== a.id) moveAccount(dragId, i); setDragId(null); }}>
             <div className="account-name" title={a.last_error ?? a.email}>
               <span className="grip" aria-hidden>⋮⋮</span>{a.name}{a.last_error && " ⚠"}
+              <button className="ghost add-folder" title="Dosar nou în acest cont" onClick={() => setNewFolder({ accountId: a.id, name: "" })}>+</button>
               {arranging && (
                 <span className="order-btns">
                   <button className="ghost" disabled={i === 0} onClick={() => moveAccount(a.id, i - 1)} aria-label="Mută sus">↑</button>
@@ -475,7 +551,17 @@ export default function App() {
                 </span>
               )}
             </div>
-            {[...a.folders].sort((x, y) => FOLDER_ORDER.indexOf(x.special_use ?? "") - FOLDER_ORDER.indexOf(y.special_use ?? "")).map((f) => (
+            {newFolder?.accountId === a.id && (
+              <form className="new-folder" onSubmit={async (e) => {
+                e.preventDefault();
+                try { await api.createFolder(a.id, newFolder.name.trim()); setNewFolder(null); void loadAccounts(); setToast("Dosar creat."); }
+                catch (x) { setToast((x as Error).message); }
+              }}>
+                <input autoFocus value={newFolder.name} placeholder="Nume dosar" onChange={(e) => setNewFolder({ ...newFolder, name: e.target.value })} />
+                <button disabled={!newFolder.name.trim()}>OK</button><button type="button" className="ghost" onClick={() => setNewFolder(null)}>✕</button>
+              </form>
+            )}
+            {sortFolders(a.folders).map((f) => (
               <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => { setFolderId(f.id); setView(null); setSearch(""); }}>
                 <span>{FOLDER_LABELS[f.special_use ?? ""] ?? f.name}</span>
                 {f.unread > 0 && f.special_use !== "\\Sent" && <b>{f.unread}</b>}
@@ -501,6 +587,7 @@ export default function App() {
             <button onClick={() => void mark([...selected], { flagged: !visible.filter((m) => selected.has(m.id)).every((m) => m.flagged) })} title="Steguleț">⚑</button>
             <CategoryMenu all={categories} current={[]} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([...selected], { categories: names })} />
             <RemindMenu active={false} onSet={(d) => { void mark([...selected], { remindAt: d && d.toISOString() }); setSelected(new Set()); }} />
+            {!results && folder && <MoveMenu folders={account?.folders ?? []} current={folder.id} onMove={(f) => void moveTo([...selected], f)} />}
             <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
             <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
           </>}
@@ -563,6 +650,7 @@ export default function App() {
               <button className={rowOf(open.id)?.flagged ? "flag-on" : ""} onClick={() => void mark([open.id], { flagged: !rowOf(open.id)?.flagged })} title="Doar pentru dumneavoastră">⚑ {rowOf(open.id)?.flagged ? "Scoate stegulețul" : "Steguleț"}</button>
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
               <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />
+              <MoveMenu folders={accountFolders(open.folder_id)} current={open.folder_id} onMove={(f) => void moveTo([open.id], f)} />
               <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />

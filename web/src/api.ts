@@ -2,7 +2,7 @@ import { get, set } from "idb-keyval";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
-export interface Folder { id: number; account_id: number; name: string; special_use: string | null; unread: number }
+export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
 export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number;
   categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string }
@@ -84,6 +84,10 @@ export const api = {
     saveUser: (u: UserInput, id?: number) =>
       call(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) }),
     deleteUser: (id: number) => call(`/api/admin/users/${id}`, { method: "DELETE" }),
+    rules: () => call<Rule[]>("/api/admin/rules"),
+    addRule: (r: Omit<Rule, "id" | "enabled">) => call<{ id: number }>("/api/admin/rules", { method: "POST", body: JSON.stringify(r) }),
+    deleteRule: (id: number) => call(`/api/admin/rules/${id}`, { method: "DELETE", body: "{}" }),
+    runRule: (id: number) => call<{ moved: number }>(`/api/admin/rules/${id}/run`, { method: "POST", body: "{}" }),
     readCutoffs: () => call<{ account_id: number; before: string }[]>("/api/admin/read-before"),
     readBefore: (before: string, accountIds: number[]) =>
       call<{ marked: number }>("/api/admin/read-before", { method: "POST", body: JSON.stringify({ before, accountIds }) }),
@@ -99,6 +103,14 @@ export const api = {
     call("/api/messages/marks", { method: "POST", body: JSON.stringify({ ids, ...m }) }),
   categories: () => call<{ name: string; color: string }[]>("/api/me/categories"),
   saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
+  move: (ids: number[], folderId: number) => call<{ moved: number }>("/api/messages/move", { method: "POST", body: JSON.stringify({ ids, folderId }) }),
+  createFolder: (accountId: number, name: string) => call<{ id: number; path: string; name: string }>(`/api/accounts/${accountId}/folders`, { method: "POST", body: JSON.stringify({ name }) }),
+  templates: () => call<Template[]>("/api/templates"),
+  saveTemplate: (name: string, html: string) => call<{ id: number }>("/api/templates", { method: "POST", body: JSON.stringify({ name, html }) }),
+  deleteTemplate: (id: number) => call(`/api/templates/${id}`, { method: "DELETE", body: "{}" }),
+  pushKey: () => call<{ publicKey: string }>("/api/push/key"),
+  pushSubscribe: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) => call("/api/push/subscribe", { method: "POST", body: JSON.stringify(sub) }),
+  pushUnsubscribe: (endpoint: string) => call("/api/push/unsubscribe", { method: "POST", body: JSON.stringify({ endpoint }) }),
   contacts: (q: string) => call<{ name: string; email: string }[]>(`/api/contacts?q=${encodeURIComponent(q)}`),
   search: (f: SearchFilters) => call<MessageRow[]>(
     `/api/search?${new URLSearchParams(Object.entries(f).filter(([, v]) => v !== "" && v !== undefined && v !== false).map(([k, v]) => [k, v === true ? "1" : String(v)]))}`),
@@ -118,6 +130,8 @@ export interface SendMail {
 }
 export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
 export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; category?: string }
+export interface Template { id: number; name: string; html: string; author: string | null }
+export interface Rule { id: number; account_id: number; field: "from" | "subject" | "to"; contains: string; folder_path: string; enabled: number }
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
 
 // Writes made offline wait in an outbox on the device and go out when the connection returns.

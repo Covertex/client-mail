@@ -1,6 +1,6 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
-import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Scheduled, SearchFilters, SendMail, Signature, UserInput } from "./api";
+import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Rule, Scheduled, SearchFilters, SendMail, Signature, Template, UserInput } from "./api";
 
 type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null };
 const LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#0f6cbd"/><text x="60" y="26" font-family="Arial" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">COVERTEX</text></svg>');
@@ -21,7 +21,8 @@ let accounts: { id: number; name: string; email: string }[] = [
   { id: 3, name: "Contabilitate", email: "contabilitate@covertex.example" },
 ];
 const specials = ["\\Inbox", "\\Sent", "\\Trash"];
-let folders = accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j + 1, account_id: a.id, name: s.slice(1), special_use: s })));
+let folders: { id: number; account_id: number; name: string; path: string; special_use: string | null }[] =
+  accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j + 1, account_id: a.id, name: s.slice(1), path: s.slice(1), special_use: s as string | null })));
 
 const now = Date.now();
 const H = 3_600_000;
@@ -179,6 +180,20 @@ export const api = {
     { name: "Ofertă", color: "#2e9e4f" }, { name: "Comandă", color: "#1f6fb2" }, { name: "Urgent", color: "#c0392b" },
     { name: "Factură", color: "#e67e22" }, { name: "De discutat", color: "#8e44ad" }]),
   async saveCategories(list: { name: string; color: string }[]) { catsBy.set(current ?? "", list); return delay({ ok: true }); },
+  async move(ids: number[], folderId: number) {
+    const t = folders.find((f) => f.id === folderId)!;
+    let n = 0;
+    for (const m of msgs) if (ids.includes(m.id) && folders.find((f) => f.id === m.folder_id)!.account_id === t.account_id) { m.folder_id = folderId; n++; }
+    return delay({ moved: n });
+  },
+  async createFolder(accountId: number, name: string) {
+    const f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: accountId, name, path: name, special_use: null };
+    folders.push(f); return delay(f);
+  },
+  templates: () => delay(templates.map((t) => ({ ...t }))),
+  async saveTemplate(name: string, html: string) { const id = templates.length + 1; templates.push({ id, name, html, author: me()?.display_name ?? null }); return delay({ id }); },
+  async deleteTemplate(id: number) { const i = templates.findIndex((t) => t.id === id); if (i >= 0) templates.splice(i, 1); return delay({ ok: true }); },
+  pushKey: async () => { throw new Error("Notificările nu funcționează în demo; în aplicația reală apăsați 🔔."); },
   async contacts(q: string) {
     const seen = new Map<string, { name: string; email: string }>();
     for (const m of msgs) for (const p of [m.from_addr, ...m.to_addr.split(",")]) {
@@ -250,7 +265,7 @@ let demoAiKey: string | null = "demo";
     const nid = Math.max(0, ...accounts.map((x) => x.id)) + 1;
     accounts.push({ id: nid, name: a.name, email: a.email });
     const base = Math.max(0, ...folders.map((f) => f.id));
-    specials.forEach((sp, j) => folders.push({ id: base + j + 1, account_id: nid, name: sp.slice(1), special_use: sp }));
+    specials.forEach((sp, j) => folders.push({ id: base + j + 1, account_id: nid, name: sp.slice(1), path: sp.slice(1), special_use: sp }));
     return delay({ id: nid });
   },
   async deleteAccount(id: number) {
@@ -272,6 +287,17 @@ let demoAiKey: string | null = "demo";
     users = users.filter((x) => x.id !== id);
     return delay({});
   },
+  rules: async () => delay([...rules]),
+  async addRule(r: Omit<Rule, "id" | "enabled">) { const id = rules.length + 1; rules.push({ ...r, id, enabled: 1 }); return delay({ id }); },
+  async deleteRule(id: number) { const i = rules.findIndex((r) => r.id === id); if (i >= 0) rules.splice(i, 1); return delay({ ok: true }); },
+  async runRule(id: number) {
+    const r = rules.find((x) => x.id === id)!;
+    const inbox = folders.find((f) => f.account_id === r.account_id && f.special_use === "\\Inbox")!;
+    const target = folders.find((f) => f.account_id === r.account_id && f.path === r.folder_path)!;
+    let n = 0;
+    for (const m of msgs) if (m.folder_id === inbox.id && ({ from: m.from_addr, to: m.to_addr, subject: m.subject }[r.field]).toLowerCase().includes(r.contains.toLowerCase())) { m.folder_id = target.id; n++; }
+    return delay({ moved: n });
+  },
   readCutoffs: async () => delay([...demoCutoffs]),
   async readBefore(before: string, accountIds: number[]) {
     let n = 0;
@@ -283,5 +309,7 @@ let demoAiKey: string | null = "demo";
     return delay({ marked: n });
   },
 };
+const rules: Rule[] = [];
+const templates: Template[] = [{ id: 1, name: "Ofertă folie PVC", author: "Marius", html: "Bună ziua,<br><br>Vă mulțumim pentru interes. Prețul pentru folia PVC transparentă 0,5 mm este <b>[preț] lei/mp + TVA</b>, cu livrare în [termen] zile lucrătoare.<br><br>Cu stimă," }];
 let demoCutoffs: { account_id: number; before: string }[] = [];
 export async function flushOutbox() { return 0; }
