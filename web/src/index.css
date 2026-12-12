@@ -163,7 +163,9 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .search-wrap .search { flex: 1; }
 .filt { color: #fff; margin-left: 4px; }
 .filt.on { background: rgba(255,255,255,.25); }
-.filters { position: absolute; top: 110%; left: 0; z-index: 30; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 6px; padding: 12px; width: 320px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; }
+.filters { position: absolute; top: 110%; left: 0; z-index: 30; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 6px; padding: 12px; width: 320px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; z-index: 60; }
+.pop-body { max-width: 340px; }
+.pop-body h4 { margin: 6px 0 2px; font-size: 12px; color: #555; }
 .filters label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .filters label.check { justify-content: flex-start; }
 .row-where { font-size: 11px; color: #777; margin-top: 2px; }
@@ -187,7 +189,6 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .pop-body { position: absolute; top: 110%; left: 0; z-index: 40; background: #fff; border: 1px solid #ccc; border-radius: 6px; padding: 8px; min-width: 220px; display: flex; flex-direction: column; gap: 4px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; }
 .pop-body > button.ghost { text-align: left; display: flex; justify-content: space-between; gap: 8px; }
 .pop-body label.check { display: flex; align-items: center; gap: 6px; }
-.bulk-bar .pop-body { right: 0; left: auto; }
 .thread-count { font-size: 11px; padding: 0 5px; margin-right: 4px; background: #e8eef5; border-radius: 8px; }
 .row.child { padding-left: 50px !important; background: #fafbfc; }
 .cat-edit { max-width: 420px; }
@@ -220,3 +221,5 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .list-top { position: sticky; top: 0; z-index: 5; background: #fff; }
 .list-head > b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .list-head .filter + .filter { margin-left: 4px; }
+.move-group { display: flex; flex-direction: column; gap: 2px; }
+.move-group > button.ghost { text-align: left; }

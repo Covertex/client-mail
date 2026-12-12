@@ -81,18 +81,32 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
 }
 
 // "Mută în dosar": changes the real mailbox, so colleagues see the mail moved too.
-function MoveMenu({ folders, current, onMove }: { folders: Folder[]; current?: number; onMove: (f: Folder) => void }) {
+// A selection can span several accounts (search, views): each account gets its own folder list.
+export interface MoveGroup { account: Account; ids: number[]; current?: number; sender?: string }
+function MoveMenu({ groups, onMove, isAdmin }: { groups: MoveGroup[]; onMove: (ids: number[], f: Folder, rule?: { accountId: number; sender: string }) => void; isAdmin?: boolean }) {
+  const [rule, setRule] = useState(false);
+  const many = groups.length > 1;
   return (
     <Popover label="📁 Mută" title="Mută în alt dosar (se mută pentru toți colegii)">
       {(close) => <>
-        <p className="muted small">Se mută în căsuța de mail, deci și pentru colegi.</p>
-        {sortFolders(folders).filter((f) => f.id !== current).map((f) => (
-          <button key={f.id} className="ghost" onClick={() => { close(); onMove(f); }}>{FOLDER_LABELS[f.special_use ?? ""] ?? f.path}</button>
-        ))}
+        <p className="muted small">Se mută în căsuța de mail, deci și pentru colegi.{many && " Selecția are mailuri din mai multe conturi: alegeți dosarul pentru fiecare cont."}</p>
+        {isAdmin && groups.some((g) => g.sender) && (
+          <label className="check small" title="Creează o regulă: mailurile noi de la acest expeditor se mută automat în dosarul ales">
+            <input type="checkbox" checked={rule} onChange={(e) => setRule(e.target.checked)} /> Și pe viitor (regulă pentru {groups.find((g) => g.sender)!.sender})
+          </label>
+        )}
+        {groups.map((g) => <div key={g.account.id} className="move-group">
+          {many && <h4>{g.account.name} ({g.ids.length})</h4>}
+          {sortFolders(g.account.folders).filter((f) => f.id !== g.current).map((f) => (
+            <button key={f.id} className="ghost" onClick={() => { if (!many) close(); onMove(g.ids, f, rule && g.sender ? { accountId: g.account.id, sender: g.sender } : undefined); }}>{FOLDER_LABELS[f.special_use ?? ""] ?? f.path}</button>
+          ))}
+        </div>)}
       </>}
     </Popover>
   );
 }
+
+const senderAddr = (from: string) => (from.match(/<([^>]+)>/)?.[1] ?? from).trim().toLowerCase();
 
 // Team templates: insert into the reply, or save the current text as a new one.
 function TemplateMenu({ onInsert, getHtml }: { onInsert: (html: string) => void; getHtml: () => string }) {
@@ -401,19 +415,38 @@ export default function App() {
       if (view?.snoozed && m.remindAt === null) setSearchTick((t) => t + 1);
     }
   };
-  const moveTo = async (ids: number[], f: Folder) => {
+  const moveTo = async (ids: number[], f: Folder, rule?: { accountId: number; sender: string }) => {
     try {
       const r = await api.move(ids, f.id);
+      let extra = "";
+      if (rule) {
+        await api.admin.addRule({ account_id: rule.accountId, field: "from", contains: rule.sender, folder_path: f.path });
+        extra = ` Regulă creată: mailurile noi de la ${rule.sender} merg automat acolo.`;
+      }
+      // In search results the mail stays listed (now in its new folder); in a folder view it leaves.
       setMessages((ms) => ms.filter((x) => !ids.includes(x.id)));
-      setResults((rs) => rs && rs.filter((x) => !ids.includes(x.id)));
+      setResults((rs) => rs && rs.map((x) => ids.includes(x.id) ? { ...x, folder_id: f.id, folder_name: f.path } : x));
       if (open && ids.includes(open.id)) setOpen(null);
-      setSelected(new Set());
-      setToast(`${r.moved} ${r.moved === 1 ? "mesaj mutat" : "mesaje mutate"} în ${folderLabel(f)}.`);
+      setSelected((s) => { const n = new Set(s); ids.forEach((i) => n.delete(i)); return n; });
+      setToast(`${r.moved} ${r.moved === 1 ? "mesaj mutat" : "mesaje mutate"} în ${folderLabel(f)}.${extra}`);
       void loadAccounts();
     } catch (e) { setToast((e as Error).message); }
   };
-  const accountFolders = (messageFolderId?: number) => accounts.find((a) => a.folders.some((f) => f.id === messageFolderId))?.folders ?? [];
   const rowOf = (id: number) => results?.find((x) => x.id === id) ?? messages.find((x) => x.id === id);
+  // Groups a selection by account so "Mută" works in search results and views too.
+  const moveGroups = (ids: number[]): MoveGroup[] => {
+    const by = new Map<number, { account: Account; ids: number[]; folders: Set<number>; senders: Set<string> }>();
+    for (const id of ids) {
+      const row = rowOf(id); const fid = row?.folder_id ?? folder?.id;
+      const acc = accounts.find((a) => a.folders.some((f) => f.id === fid)); if (!acc || fid == null) continue;
+      const g = by.get(acc.id) ?? { account: acc, ids: [], folders: new Set(), senders: new Set() };
+      g.ids.push(id); g.folders.add(fid); if (row) g.senders.add(senderAddr(row.from_addr)); by.set(acc.id, g);
+    }
+    const all = [...by.values()];
+    const senders = new Set(all.flatMap((g) => [...g.senders]));
+    return all.map((g) => ({ account: g.account, ids: g.ids, current: g.folders.size === 1 ? [...g.folders][0] : undefined,
+      sender: all.length === 1 && senders.size === 1 ? [...senders][0] : undefined }));
+  };
   const pick = (m: MessageRow, shift: boolean) => {
     const ids = visible.map((x) => x.id);
     const next = new Set(selected);
@@ -607,7 +640,7 @@ export default function App() {
             <button onClick={() => void mark([...selected], { flagged: !visible.filter((m) => selected.has(m.id)).every((m) => m.flagged) })} title="Steguleț">⚑</button>
             <CategoryMenu all={categories} current={[]} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([...selected], { categories: names })} />
             <RemindMenu active={false} onSet={(d) => { void mark([...selected], { remindAt: d && d.toISOString() }); setSelected(new Set()); }} />
-            {!results && folder && <MoveMenu folders={account?.folders ?? []} current={folder.id} onMove={(f) => void moveTo([...selected], f)} />}
+            <MoveMenu groups={moveGroups([...selected])} isAdmin={session.isAdmin} onMove={(ids, f, rule) => void moveTo(ids, f, rule)} />
             <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
             <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
           </>}
@@ -671,7 +704,7 @@ export default function App() {
               <button className={rowOf(open.id)?.flagged ? "flag-on" : ""} onClick={() => void mark([open.id], { flagged: !rowOf(open.id)?.flagged })} title="Doar pentru dumneavoastră">⚑ {rowOf(open.id)?.flagged ? "Scoate stegulețul" : "Steguleț"}</button>
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
               <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />
-              <MoveMenu folders={accountFolders(open.folder_id)} current={open.folder_id} onMove={(f) => void moveTo([open.id], f)} />
+              <MoveMenu groups={accounts.filter((a) => a.folders.some((f) => f.id === open.folder_id)).map((a) => ({ account: a, ids: [open.id], current: open.folder_id }))} onMove={(ids, f) => void moveTo(ids, f)} />
               <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />

@@ -11,16 +11,26 @@ export function CategoryPills({ names, all }: { names: string; all: Category[] }
 
 export function Popover({ label, title, children }: { label: React.ReactNode; title: string; children: (close: () => void) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<React.CSSProperties>({});
   const ref = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     document.addEventListener("mousedown", h); return () => document.removeEventListener("mousedown", h);
   }, [open]);
+  // Fixed to the viewport so a scrolling list or a narrow pane can't clip the menu.
+  const toggle = () => {
+    if (!open && ref.current) {
+      const r = ref.current.getBoundingClientRect();
+      const w = 260, top = r.bottom + 4;
+      setPos({ position: "fixed", top, left: Math.max(8, Math.min(r.left, window.innerWidth - w - 8)), maxHeight: window.innerHeight - top - 12, overflowY: "auto" });
+    }
+    setOpen(!open);
+  };
   return (
     <span className="pop" ref={ref}>
-      <button title={title} onClick={() => setOpen(!open)}>{label}</button>
-      {open && <div className="pop-body">{children(() => setOpen(false))}</div>}
+      <button title={title} onClick={toggle}>{label}</button>
+      {open && <div className="pop-body" style={pos}>{children(() => setOpen(false))}</div>}
     </span>
   );
 }
