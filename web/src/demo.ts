@@ -200,5 +200,16 @@ let demoAiKey: string | null = "demo";
     users = users.filter((x) => x.id !== id);
     return delay({});
   },
+  readCutoffs: async () => delay([...demoCutoffs]),
+  async readBefore(before: string, accountIds: number[]) {
+    let n = 0;
+    for (const acc of accountIds) {
+      demoCutoffs = demoCutoffs.filter((c) => c.account_id !== acc).concat({ account_id: acc, before });
+      for (const m of msgs) if (folders.find((f) => f.id === m.folder_id)?.account_id === acc && m.date < before)
+        for (const u of users) { if (!reads.has(u.username)) reads.set(u.username, new Map()); if (!reads.get(u.username)!.has(m.id)) { reads.get(u.username)!.set(m.id, new Date().toISOString()); n++; } }
+    }
+    return delay({ marked: n });
+  },
 };
+let demoCutoffs: { account_id: number; before: string }[] = [];
 export async function flushOutbox() { return 0; }

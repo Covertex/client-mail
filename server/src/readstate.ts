@@ -98,3 +98,54 @@ export function markFolderRead(db: DB, userId: number, folderId: number) {
      WHERE m.folder_id = ? AND NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = ?)`
   ).run(userId, folderId, userId).changes;
 }
+
+// Admin "fresh start": every mail received before `before` becomes read for every
+// colleague, on the chosen mailboxes. Only our read state changes, never the mail server.
+export function setReadCutoff(db: DB, accountIds: number[], before: string) {
+  let total = 0;
+  db.transaction(() => {
+    for (const acc of accountIds) {
+      const max = (db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM messages").get() as { m: number }).m;
+      db.prepare(
+        `INSERT INTO read_cutoffs (account_id, before, applied_up_to) VALUES (?, ?, ?)
+         ON CONFLICT(account_id) DO UPDATE SET before = MAX(before, excluded.before), applied_up_to = excluded.applied_up_to`
+      ).run(acc, before, max);
+      const cut = (db.prepare("SELECT before FROM read_cutoffs WHERE account_id = ?").get(acc) as { before: string }).before;
+      total += db.prepare(
+        `INSERT OR IGNORE INTO reads (user_id, message_id)
+         SELECT u.id, m.id FROM users u, messages m JOIN folders f ON f.id = m.folder_id
+         WHERE f.account_id = ? AND m.date < ?`
+      ).run(acc, cut).changes;
+    }
+  })();
+  return total;
+}
+
+export function readCutoffs(db: DB) {
+  return db.prepare("SELECT account_id, before FROM read_cutoffs").all() as { account_id: number; before: string }[];
+}
+
+// A colleague who gets access to a mailbox later also starts with old mail read.
+export function applyCutoffsForUser(db: DB, userId: number, accountIds: number[]) {
+  const stmt = db.prepare(
+    `INSERT OR IGNORE INTO reads (user_id, message_id)
+     SELECT ?, m.id FROM messages m JOIN folders f ON f.id = m.folder_id JOIN read_cutoffs c ON c.account_id = f.account_id
+     WHERE f.account_id = ? AND m.date < c.before`
+  );
+  accountIds.forEach((a) => stmt.run(userId, a));
+}
+
+// Old mail that arrives in a later sync (e.g. a folder synced for the first time).
+export function applyCutoffsToNewMail(db: DB, accountId: number) {
+  const c = db.prepare("SELECT before, applied_up_to FROM read_cutoffs WHERE account_id = ?").get(accountId) as { before: string; applied_up_to: number } | undefined;
+  if (!c) return;
+  db.transaction(() => {
+    db.prepare(
+      `INSERT OR IGNORE INTO reads (user_id, message_id)
+       SELECT u.id, m.id FROM users u, messages m JOIN folders f ON f.id = m.folder_id
+       WHERE f.account_id = ? AND m.id > ? AND m.date < ?`
+    ).run(accountId, c.applied_up_to, c.before);
+    const max = (db.prepare("SELECT COALESCE(MAX(id), 0) AS m FROM messages").get() as { m: number }).m;
+    db.prepare("UPDATE read_cutoffs SET applied_up_to = ? WHERE account_id = ?").run(max, accountId);
+  })();
+}

@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { claim, getClaim, type Claim, listMessages, markFolderRead, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { applyCutoffsForUser, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -294,11 +294,22 @@ export function buildApp(db: DB, opts: Opts) {
         accountIds: z.array(z.number()).default([]),
         signature: signatureSchema.nullable().optional(),
       });
-      const setAccess = (userId: number, ids: number[]) => {
+      const setAccess = (userId: number, ids: number[], isAdminUser: boolean) => {
+        const before = new Set((db.prepare("SELECT account_id FROM user_accounts WHERE user_id = ?").all(userId) as { account_id: number }[]).map((r) => r.account_id));
         db.prepare("DELETE FROM user_accounts WHERE user_id = ?").run(userId);
         const ins = db.prepare("INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT ?, id FROM accounts WHERE id = ?");
         ids.forEach((a) => ins.run(userId, a));
+        // Mailboxes this colleague sees for the first time start with old mail read.
+        const visible = isAdminUser ? (db.prepare("SELECT id FROM accounts").all() as { id: number }[]).map((r) => r.id) : ids;
+        applyCutoffsForUser(db, userId, visible.filter((a) => !before.has(a)));
       };
+
+      adm.get("/api/admin/read-before", async () => readCutoffs(db));
+      adm.post("/api/admin/read-before", async (req) => {
+        const d = z.object({ before: z.string().datetime(), accountIds: z.array(z.number()).min(1) }).parse(req.body);
+        const ids = (db.prepare("SELECT id FROM accounts").all() as { id: number }[]).map((r) => r.id).filter((id) => d.accountIds.includes(id));
+        return { marked: setReadCutoff(db, ids, new Date(d.before).toISOString()) };
+      });
 
       adm.post("/api/admin/users", async (req, reply) => {
         const u = userBody.extend({ password: z.string().min(6) }).parse(req.body);
@@ -306,7 +317,7 @@ export function buildApp(db: DB, opts: Opts) {
         const id = db.transaction(() => {
           const r = db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin, signature) VALUES (?, ?, ?, ?, ?)")
             .run(u.username, u.display_name, bcrypt.hashSync(u.password, 10), u.is_admin ? 1 : 0, u.signature ? JSON.stringify(u.signature) : null);
-          setAccess(Number(r.lastInsertRowid), u.accountIds);
+          setAccess(Number(r.lastInsertRowid), u.accountIds, u.is_admin);
           return Number(r.lastInsertRowid);
         })();
         return { id };
@@ -320,7 +331,7 @@ export function buildApp(db: DB, opts: Opts) {
           db.prepare("UPDATE users SET username = ?, display_name = ?, is_admin = ? WHERE id = ?").run(u.username, u.display_name, u.is_admin ? 1 : 0, id);
           if (u.password) db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(bcrypt.hashSync(u.password, 10), id);
           if (u.signature !== undefined) db.prepare("UPDATE users SET signature = ? WHERE id = ?").run(u.signature ? JSON.stringify(u.signature) : null, id);
-          setAccess(id, u.accountIds);
+          setAccess(id, u.accountIds, u.is_admin);
         })();
         return { ok: true };
       });

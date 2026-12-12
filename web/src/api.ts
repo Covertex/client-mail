@@ -83,6 +83,9 @@ export const api = {
     saveUser: (u: UserInput, id?: number) =>
       call(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) }),
     deleteUser: (id: number) => call(`/api/admin/users/${id}`, { method: "DELETE" }),
+    readCutoffs: () => call<{ account_id: number; before: string }[]>("/api/admin/read-before"),
+    readBefore: (before: string, accountIds: number[]) =>
+      call<{ marked: number }>("/api/admin/read-before", { method: "POST", body: JSON.stringify({ before, accountIds }) }),
   },
   send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; html?: string; inReplyTo?: string; withSignature?: boolean; quote?: { messageId: number; kind: "reply" | "forward" } }) => queued("/api/send", mail),
 };

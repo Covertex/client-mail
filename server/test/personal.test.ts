@@ -77,4 +77,20 @@ describe("preferințe personale", () => {
     expect(await unread(marius)).toEqual([]);
     expect(await unread(ana)).toEqual([2, 1]);
   });
+
+  it("„Citite până la” marchează mailurile vechi citite pentru toți, inclusiv colegii noi", async () => {
+    const marius = await login("marius");
+    const ana = await login("ana");
+    // messages: 1 on 2026-12-01, 2 on 2026-12-02 (folder of account 1)
+    const r = await app.inject({ method: "POST", url: "/api/admin/read-before", headers: h(marius), payload: { before: "2026-12-01T12:00:00.000Z", accountIds: [1] } });
+    expect(r.json().marked).toBe(2); // Marius + Ana, message 1
+    const unread = async (t: string) => (await app.inject({ url: "/api/folders/1/messages?unread=1", headers: h(t) })).json().map((m: any) => m.id);
+    expect(await unread(marius)).toEqual([2]);
+    expect(await unread(ana)).toEqual([2]);
+    expect((await app.inject({ method: "POST", url: "/api/admin/read-before", headers: h(ana), payload: { before: "2026-12-05T00:00:00.000Z", accountIds: [1] } })).statusCode).toBe(403);
+    // A colleague added later starts with old mail read as well.
+    await app.inject({ method: "POST", url: "/api/admin/users", headers: h(marius), payload: { username: "ion", display_name: "Ion", password: "parola1", accountIds: [1] } });
+    const ionT = (await app.inject({ method: "POST", url: "/api/login", payload: { username: "ion", password: "parola1" } })).json().token;
+    expect(await unread(ionT)).toEqual([2]);
+  });
 });

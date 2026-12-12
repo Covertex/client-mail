@@ -116,6 +116,51 @@ function AiSettings() {
   );
 }
 
+// Fresh start: everything received before a date counts as read, for all colleagues.
+function ReadBefore({ accounts }: { accounts: AdminAccount[] }) {
+  const lastFriday = () => {
+    const d = new Date(); d.setDate(d.getDate() - ((d.getDay() + 2) % 7 || 7)); d.setHours(17, 0, 0, 0);
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T17:00`;
+  };
+  const [when, setWhen] = useState(lastFriday());
+  const [ids, setIds] = useState<number[]>(accounts.map((a) => a.id));
+  const [confirm, setConfirm] = useState(false); const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(""); const [cutoffs, setCutoffs] = useState<{ account_id: number; before: string }[]>([]);
+  const load = () => api.admin.readCutoffs().then(setCutoffs).catch(() => {});
+  useEffect(() => { void load(); }, []);
+  const label = new Date(when).toLocaleString("ro-RO", { dateStyle: "full", timeStyle: "short" });
+  return (
+    <section>
+      <div className="sec-head"><h3>Marchează citite până la o dată</h3></div>
+      <p className="muted">Toate mailurile primite înainte de data aleasă devin citite pentru toți utilizatorii, inclusiv pentru cei adăugați mai târziu. Pe serverul de mail nu se schimbă nimic.</p>
+      <div className="form">
+        <label>Până la <input type="datetime-local" value={when} onChange={(e) => { setWhen(e.target.value); setConfirm(false); }} /></label>
+        <fieldset><legend>Conturi</legend>
+          <label className="check"><input type="checkbox" checked={ids.length === accounts.length} onChange={(e) => setIds(e.target.checked ? accounts.map((a) => a.id) : [])} /> <b>Toate</b></label>
+          {accounts.map((a) => (
+            <label key={a.id} className="check"><input type="checkbox" checked={ids.includes(a.id)}
+              onChange={(e) => { setConfirm(false); setIds(e.target.checked ? [...ids, a.id] : ids.filter((x) => x !== a.id)); }} /> {a.name} ({a.email})</label>
+          ))}
+        </fieldset>
+        <div className="row-btns">
+          {confirm
+            ? <><button onClick={() => setConfirm(false)}>Renunț</button>
+                <button className="danger" disabled={busy} onClick={async () => {
+                  setBusy(true);
+                  try { const r = await api.admin.readBefore(new Date(when).toISOString(), ids); setMsg(`Gata: ${r.marked} marcaje de citire adăugate.`); await load(); }
+                  catch (e) { setMsg((e as Error).message); }
+                  setBusy(false); setConfirm(false);
+                }}>{busy ? "Se marchează…" : `Da, marchează citite tot ce e înainte de ${label}`}</button></>
+            : <button className="primary" disabled={!when || !ids.length} onClick={() => setConfirm(true)}>Marchează citite</button>}
+        </div>
+        {msg && <p>{msg}</p>}
+        {cutoffs.length > 0 && <p className="muted">Activ: {cutoffs.map((c) => `${accounts.find((a) => a.id === c.account_id)?.name}: până la ${new Date(c.before).toLocaleString("ro-RO")}`).join(" · ")}</p>}
+      </div>
+    </section>
+  );
+}
+
 export default function Admin({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<{ accounts: AdminAccount[]; users: AdminUser[] } | null>(null);
   const [editAcc, setEditAcc] = useState<AdminAccount | "new" | null>(null);
@@ -176,6 +221,8 @@ export default function Admin({ onClose }: { onClose: () => void }) {
         </table>
         {err && <p className="error">{err}</p>}
       </section>
+
+      <ReadBefore accounts={data.accounts} />
 
       <AiSettings />
     </div>

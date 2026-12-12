@@ -2,6 +2,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
+import { applyCutoffsToNewMail } from "./readstate.js";
 
 export interface AccountRow {
   id: number;
@@ -98,6 +99,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
         lock.release();
       }
     }
+    applyCutoffsToNewMail(db, acc.id);
     db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = NULL WHERE id = ?").run(acc.id);
   } catch (e) {
     db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run(String(e), acc.id);

@@ -88,6 +88,14 @@ CREATE TABLE IF NOT EXISTS hidden (
   PRIMARY KEY (user_id, message_id)
 );
 
+-- "Citite până la": mail older than the cutoff counts as read for everyone,
+-- including colleagues added later and old mail that syncs later.
+CREATE TABLE IF NOT EXISTS read_cutoffs (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  before TEXT NOT NULL,
+  applied_up_to INTEGER NOT NULL DEFAULT 0
+);
+
 -- "Mă ocup eu": one colleague takes charge of a message; everyone sees who.
 CREATE TABLE IF NOT EXISTS claims (
   message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
