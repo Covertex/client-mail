@@ -591,6 +591,7 @@ export default function App() {
       </nav>
 
       <section className="list">
+        <div className="list-top">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
           <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
@@ -613,6 +614,7 @@ export default function App() {
           {selected.size === 0 && (folder?.unread ?? 0) > 0 && (confirmAll
             ? <button onClick={() => void readAll()}>Sigur marcați {folder!.unread} mesaje citite?</button>
             : <button onClick={() => setConfirmAll(true)} title="Doar pentru dumneavoastră">✓ Toate citite</button>)}
+        </div>
         </div>
         {shown.map(({ m, count, key, child }) => (
           <div key={m.id} className={`row ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
