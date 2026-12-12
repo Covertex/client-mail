@@ -223,4 +223,4 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .list-head .filter + .filter { margin-left: 4px; }
 .move-group { display: flex; flex-direction: column; gap: 2px; }
 .move-group > button.ghost { text-align: left; }
-.sig-legal { font-size: 11px; color: #888; margin-top: 6px; }
+.sig-legal { font-size: 11px; color: #888; margin-top: 6px; white-space: pre-line; max-width: 520px; }

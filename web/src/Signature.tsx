@@ -69,7 +69,8 @@ export function CompanyFields({ value, onChange }: { value: Company; onChange: (
       {f("company", "Firmă", "ex. Covertex SRL")}
       {f("address", "Adresă")}
       {f("website", "Site", "ex. covertex.ro")}
-      {f("legal", "Rând legal", "opțional: Reg. Com., CUI, link politică de confidențialitate")}
+      <label>Rând legal <textarea rows={3} value={value.legal} placeholder={"opțional, fiecare rând pe linie nouă (Enter), ex.:\nCovertex SRL · CUI … · J35/…\nAcest mesaj poate conține informații confidențiale…"}
+        onChange={(e) => onChange({ ...value, legal: e.target.value })} /></label>
       <div className="muted">Previzualizare (cu numele și telefonul colegului):</div>
       <SignaturePreview sig={{ ...emptySignature, name: "Nume Prenume", phone: "07xx xxx xxx", ...value }} />
     </fieldset>

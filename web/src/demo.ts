@@ -8,7 +8,7 @@ const sig = (name: string, title: string, phone: string): Signature =>
   ({ name, title, company: "", phone, address: "", website: "", logo: "", legal: "" });
 const LOGO2 = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#2e7d32"/><text x="60" y="26" font-family="Arial" font-size="14" font-weight="bold" fill="#fff" text-anchor="middle">FOLIE PVC</text></svg>');
 const companies: Record<number, Company | null> = {
-  1: { company: "Covertex SRL (exemplu)", address: "Strada Exemplu 1, Timișoara", website: "covertex.example", logo: LOGO, legal: "Covertex SRL · J35/000/2020 · CUI RO000000 · https://covertex.example/confidentialitate" },
+  1: { company: "Covertex SRL (exemplu)", address: "Strada Exemplu 1, Timișoara", website: "covertex.example", logo: LOGO, legal: "Covertex SRL · J35/000/2020 · CUI RO000000 · https://covertex.example/confidentialitate\nAcest mesaj poate conține informații confidențiale." },
   2: { company: "Folie PVC Transparentă (exemplu)", address: "Strada Exemplu 1, Timișoara", website: "foliepvc.example", logo: LOGO2, legal: "" },
   3: null,
 };
@@ -151,8 +151,8 @@ export const api = {
     const sg = c ? { ...(u ?? sig(me()?.display_name ?? "", "", "")), ...c } : u;
     const site = sg?.website ? `<a href="https://${e(sg.website)}" style="color:#0f6cbd">${e(sg.website)}</a>` : "";
     const lines = sg ? [sg.name && `<b>${e(sg.name)}</b>`, [sg.title, sg.company].filter(Boolean).map(e).join(", "), sg.phone && `Tel: ${e(sg.phone)}`, sg.address && e(sg.address), site].filter(Boolean).join("<br>") : "";
-    const legal = sg?.legal ? `<tr><td colspan="2" style="padding-top:8px;font-size:11px;color:#888">${e(sg.legal)}</td></tr>` : "";
-    const sigHtml = sg ? `<table cellpadding="0" cellspacing="0" style="font-size:13px;color:#333;margin-top:16px"><tr>${sg.logo ? `<td style="padding-right:12px;vertical-align:top"><img src="${sg.logo}" style="max-height:60px;max-width:160px"></td>` : ""}<td style="border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr>${legal}</table>` : null;
+    const legal = sg?.legal ? `<div style="max-width:520px;margin-top:8px;font-size:11px;color:#888">${sg.legal.split("\n").map(e).join("<br>")}</div>` : "";
+    const sigHtml = sg ? `<table cellpadding="0" cellspacing="0" style="font-size:13px;color:#333;margin-top:16px"><tr>${sg.logo ? `<td style="padding-right:12px;vertical-align:top"><img src="${sg.logo}" style="max-height:60px;max-width:160px"></td>` : ""}<td style="border-left:2px solid #0f6cbd;padding-left:10px;white-space:nowrap">${lines}</td></tr></table>${legal}` : null;
     const o = quote && msgs.find((x) => x.id === quote.messageId);
     const orig = o ? (o.html ?? e(o.body).replace(/\n/g, "<br>")) : "";
     const quoteHtml = !o ? null : quote!.kind === "forward"

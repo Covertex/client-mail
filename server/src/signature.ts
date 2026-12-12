@@ -58,11 +58,14 @@ export function signatureHtml(sig: Signature, logoSrc?: string) {
     sig.address && esc(sig.address),
     site,
   ].filter(Boolean).join("<br>");
-  const logo = logoSrc ? `<td style="padding-right:12px;vertical-align:top"><img src="${esc(logoSrc)}" alt="" style="max-height:60px;max-width:160px"></td>` : "";
-  const legal = sig.legal
-    ? `<tr><td colspan="2" style="padding-top:8px;font-size:11px;color:#888">${esc(sig.legal).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" style="color:#888">${u}</a>`)}</td></tr>`
+  const logo = logoSrc ? `<td width="172" style="width:172px;padding-right:12px;vertical-align:top"><img src="${esc(logoSrc)}" alt="" style="display:block;max-height:60px;max-width:160px"></td>` : "";
+  // The legal line sits under the table, in its own narrow block: inside the table it
+  // stretched the table across the whole mail (logo far left, text far right).
+  const legalText = (sig.legal ?? "").trim();
+  const legal = legalText
+    ? `<div style="max-width:520px;margin-top:8px;font-family:Segoe UI,Arial,sans-serif;font-size:11px;line-height:1.4;color:#888">${legalText.split(/\r?\n/).map((l) => esc(l.trim()).replace(/https?:\/\/[^\s<]+/g, (u) => `<a href="${u}" style="color:#888">${u}</a>`)).join("<br>")}</div>`
     : "";
-  return `<table cellpadding="0" cellspacing="0" style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#333;margin-top:16px"><tr>${logo}<td style="vertical-align:top;border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr>${legal}</table>`;
+  return `<table cellpadding="0" cellspacing="0" border="0" style="width:auto;border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#333;margin-top:16px"><tr>${logo}<td style="vertical-align:top;border-left:2px solid #0f6cbd;padding-left:10px;white-space:nowrap">${lines}</td></tr></table>${legal}`;
 }
 
 export function logoAttachment(sig: Signature) {
