@@ -28,7 +28,7 @@ export function signatureText(sig: Signature) {
     .filter(Boolean).join("\n");
 }
 
-export function signatureHtml(sig: Signature, logoCid?: string) {
+export function signatureHtml(sig: Signature, logoSrc?: string) {
   const site = sig.website ? `<a href="${esc(/^https?:\/\//.test(sig.website) ? sig.website : `https://${sig.website}`)}" style="color:#0f6cbd">${esc(sig.website)}</a>` : "";
   const lines = [
     sig.name && `<b style="font-size:14px">${esc(sig.name)}</b>`,
@@ -37,7 +37,7 @@ export function signatureHtml(sig: Signature, logoCid?: string) {
     sig.address && esc(sig.address),
     site,
   ].filter(Boolean).join("<br>");
-  const logo = logoCid ? `<td style="padding-right:12px;vertical-align:top"><img src="cid:${logoCid}" alt="" style="max-height:60px;max-width:160px"></td>` : "";
+  const logo = logoSrc ? `<td style="padding-right:12px;vertical-align:top"><img src="${esc(logoSrc)}" alt="" style="max-height:60px;max-width:160px"></td>` : "";
   return `<table cellpadding="0" cellspacing="0" style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#333;margin-top:16px"><tr>${logo}<td style="vertical-align:top;border-left:2px solid #0f6cbd;padding-left:10px">${lines}</td></tr></table>`;
 }
 
@@ -63,7 +63,7 @@ function innerBody(html: string) {
   return (m ? m[1] : html).replace(/<\/?(html|head|body)[^>]*>/gi, "");
 }
 
-function quoteParts(q: Quote) {
+export function quoteParts(q: Quote) {
   const when = new Date(q.date).toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" });
   const origHtml = q.html ? innerBody(q.html) : esc(q.text ?? "").replace(/\n/g, "<br>");
   const origText = q.text ?? "";
@@ -90,8 +90,28 @@ export function buildBody(main: { text: string; html?: string }, sig: Signature 
   const text = main.text.trimEnd() + (sig ? `\n\n-- \n${signatureText(sig)}` : "") + (q?.text ?? "");
   const html =
     `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">${mainHtml}` +
-    (sig ? signatureHtml(sig, logo?.cid) : "") +
+    (sig ? signatureHtml(sig, logo ? `cid:${logo.cid}` : undefined) : "") +
     `</div>` +
     (q?.html ?? "");
   return { text, html, attachments: logo ? [logo] : [] };
+}
+
+// The compose window sends one editable body in which images are data: URLs
+// (the signature logo, pictures of the original mail). Mail programs block those,
+// so each becomes an inline attachment referenced by cid:, like Outlook does.
+export function inlineImages(html: string) {
+  const attachments: { filename: string; content: Buffer; contentType: string; cid: string }[] = [];
+  const seen = new Map<string, string>();
+  const out = html.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(["'])data:(image\/(png|jpe?g|gif|webp|bmp));base64,([A-Za-z0-9+/=\s]+)\2/gi,
+    (_m, pre: string, q: string, type: string, ext: string, b64: string) => {
+      const data = b64.replace(/\s+/g, "");
+      let cid = seen.get(data);
+      if (!cid) {
+        cid = `img${attachments.length + 1}@covertex`;
+        seen.set(data, cid);
+        attachments.push({ filename: `imagine${attachments.length + 1}.${ext.toLowerCase().replace("jpeg", "jpg")}`, content: Buffer.from(data, "base64"), contentType: type.toLowerCase(), cid });
+      }
+      return `${pre}${q}cid:${cid}${q}`;
+    });
+  return { html: out, attachments };
 }

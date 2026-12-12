@@ -1,7 +1,8 @@
+import DOMPurify from "dompurify";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
-import { SignaturePreview } from "./Signature";
 import { MailFrame, textToHtml } from "./MailFrame";
+import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
 import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Signature } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
@@ -46,6 +47,7 @@ interface Draft {
 // into the message box. Sending stays a manual click on "Trimite".
 function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => void }) {
   const [notes, setNotes] = useState(""); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const [note, setNote] = useState<string | null>(null);
   return (
     <div className="assistant">
       <b>✨ Asistent</b>
@@ -54,12 +56,13 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
       <div className="row-btns">
         {err && <span className="error">{err}</span>}
         <button disabled={busy || !notes.trim()} onClick={async () => {
-          setBusy(true); setErr("");
-          try { onText((await api.draft({ accountId: draft.accountId, messageId: draft.replyToId, notes })).text); }
+          setBusy(true); setErr(""); setNote(null);
+          try { const r = await api.draft({ accountId: draft.accountId, messageId: draft.replyToId, notes }); onText(r.text); setNote(r.note ?? null); }
           catch (x) { setErr((x as Error).message); }
           setBusy(false);
         }}>{busy ? "Se scrie…" : "Scrie ciorna"}</button>
       </div>
+      {note && <p className="ai-note">⚠ {note} <span className="muted">(doar pentru dumneavoastră, nu apare în mail)</span></p>}
       <p className="muted">Ciorna apare mai jos. O citiți, o corectați și apăsați Trimite. Asistentul nu trimite nimic singur.</p>
     </div>
   );
@@ -68,12 +71,19 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
 function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: string | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [withSig, setWithSig] = useState(!!signature);
-  const [showQuote, setShowQuote] = useState(false);
-  const editor = useRef<HTMLDivElement>(null);
+  const [start, setStart] = useState<{ signatureHtml: string | null; quoteHtml: string | null } | null>(null);
+  const editor = useRef<BodyEditorHandle>(null);
+  const q = d.quote;
+  useEffect(() => {
+    api.composeStart(q ? { messageId: q.message.id, kind: q.kind } : undefined)
+      .then((r) => setStart({ signatureHtml: r.signatureHtml, quoteHtml: r.quoteHtml && DOMPurify.sanitize(r.quoteHtml, { FORBID_TAGS: ["form", "input", "button", "textarea", "select", "style"] }) }))
+      // Offline: the original as this device has it, without the signature.
+      .catch(() => setStart({ signatureHtml: null, quoteHtml: q ? offlineQuote(q) : null }));
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setD({ ...d, [k]: k === "accountId" ? Number(e.target.value) : e.target.value });
-  const fmt = (cmd: string) => { editor.current?.focus(); document.execCommand(cmd); };
-  const q = d.quote;
+  const tool = (cmd: string, label: React.ReactNode, title: string) =>
+    <button type="button" title={title} onMouseDown={(e) => { e.preventDefault(); editor.current?.exec(cmd); }}>{label}</button>;
   return (
     <div className="overlay">
       <div className="compose">
@@ -82,41 +92,30 @@ function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts:
         <label>Către <input value={d.to} onChange={upd("to")} /></label>
         <label>Cc <input value={d.cc} onChange={upd("cc")} /></label>
         <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
-        {aiEnabled && <Assistant draft={d} onText={(t) => { if (editor.current) editor.current.innerHTML = textToHtml(t); }} />}
+        {aiEnabled && <Assistant draft={d} onText={(t) => editor.current?.setReply(textToHtml(t))} />}
         <div className="toolbar">
-          <button type="button" title="Îngroșat" onMouseDown={(e) => { e.preventDefault(); fmt("bold"); }}><b>B</b></button>
-          <button type="button" title="Cursiv" onMouseDown={(e) => { e.preventDefault(); fmt("italic"); }}><i>I</i></button>
-          <button type="button" title="Subliniat" onMouseDown={(e) => { e.preventDefault(); fmt("underline"); }}><u>U</u></button>
-          <button type="button" title="Listă" onMouseDown={(e) => { e.preventDefault(); fmt("insertUnorderedList"); }}>• Listă</button>
+          {tool("bold", <b>B</b>, "Îngroșat")}{tool("italic", <i>I</i>, "Cursiv")}{tool("underline", <u>U</u>, "Subliniat")}
+          {tool("insertUnorderedList", "• Listă", "Listă")}
+          {start?.signatureHtml && (
+            <label className="check sig-toggle"><input type="checkbox" checked={withSig}
+              onChange={(e) => { setWithSig(e.target.checked); editor.current?.setSignature(e.target.checked ? start.signatureHtml : null); }} /> Semnătura</label>
+          )}
         </div>
-        <div ref={editor} className="editor" contentEditable suppressContentEditableWarning
-          dangerouslySetInnerHTML={{ __html: textToHtml(draft.text) }} />
-        {signature && (
-          <div className="sig-box">
-            <label className="check"><input type="checkbox" checked={withSig} onChange={(e) => setWithSig(e.target.checked)} /> Adaugă semnătura</label>
-            {withSig && <SignaturePreview sig={signature} />}
-          </div>
-        )}
-        {q && (
-          <div className="quote-box">
-            <button type="button" className="ghost quote-toggle" onClick={() => setShowQuote(!showQuote)}>
-              {showQuote ? "▾" : "▸"} {q.kind === "forward" ? "Mesajul redirecționat" : `Mesajul original de la ${senderName(q.message.from_addr)}`} (se trimite cu aspectul original)
-            </button>
-            {showQuote && (q.message.body?.html
-              ? <MailFrame html={q.message.body.html} className="quote-frame" />
-              : <pre className="body text">{q.message.body?.text}</pre>)}
-          </div>
-        )}
+        {start ? (
+          <BodyEditor ref={editor} initialHtml={
+            `<div id="raspuns">${draft.text ? textToHtml(draft.text) : "<br>"}</div>` +
+            (start.signatureHtml && withSig ? `<div id="semnatura">${start.signatureHtml}</div>` : "") +
+            (start.quoteHtml ? `<br><div id="original">${start.quoteHtml}</div>` : "")} />
+        ) : <p className="muted">Se pregătește mesajul…</p>}
+        {q && <p className="muted">Mailul original e în același corp, sub semnătură. Puteți șterge din el ce nu vreți să trimiteți.</p>}
         {err && <p className="error">{err}</p>}
         <div className="compose-actions">
-          <button className="primary" disabled={busy || !d.to} onClick={async () => {
+          <button className="primary" disabled={busy || !d.to || !start} onClick={async () => {
             setBusy(true);
             try {
-              const el = editor.current!;
               const r = await api.send({
                 accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject,
-                text: el.innerText, html: el.innerHTML, inReplyTo: d.inReplyTo, withSignature: withSig,
-                quote: q ? { messageId: q.message.id, kind: q.kind } : undefined,
+                text: editor.current!.text(), html: editor.current!.html(), inReplyTo: d.inReplyTo, withSignature: false,
               });
               onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
             } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
@@ -125,6 +124,15 @@ function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts:
       </div>
     </div>
   );
+}
+
+function offlineQuote(q: NonNullable<Draft["quote"]>) {
+  const m = q.message;
+  const orig = m.body?.html ? DOMPurify.sanitize(m.body.html, { FORBID_TAGS: ["form", "input", "button", "textarea", "select", "style"] }) : textToHtml(m.body?.text ?? "");
+  const when = new Date(m.date).toLocaleString("ro-RO");
+  return q.kind === "forward"
+    ? `<div>---------- Mesaj redirecționat ----------<br>De la: ${textToHtml(m.from_addr)}<br>Data: ${when}<br>Subiect: ${textToHtml(m.subject)}<br>Către: ${textToHtml(m.to_addr)}<br><br>${orig}</div>`
+    : `<div>Pe ${when}, ${textToHtml(m.from_addr)} a scris:<blockquote>${orig}</blockquote></div>`;
 }
 
 export default function App() {

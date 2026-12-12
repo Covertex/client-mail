@@ -9,8 +9,8 @@ import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
-import { buildBody, parseSignature, signatureSchema } from "./signature.js";
-import { draftReply, getApiKey, setApiKey, DRAFT_MODEL } from "./draft.js";
+import { buildBody, inlineImages, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
+import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -29,7 +29,8 @@ interface Opts {
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
 
 export function buildApp(db: DB, opts: Opts) {
-  const app = Fastify({ logger: false });
+  // Bodies can carry the original mail's pictures, so allow larger requests.
+  const app = Fastify({ logger: false, bodyLimit: 30 * 1024 * 1024 });
   const getBody = opts.loadBody ?? loadBody;
   const send = opts.sendMail ?? sendMail;
   const sync = opts.syncAccount ?? syncAccount;
@@ -80,7 +81,7 @@ export function buildApp(db: DB, opts: Opts) {
         const text = body?.text ?? (body?.html ?? "").replace(/<[^>]+>/g, " ");
         original = { from: m.from_addr, subject: m.subject, date: m.date, text };
       }
-      return { text: await draft(db, { userName: req.user.name, fromAccount: acc, original, notes: d.notes }) };
+      return splitNote(await draft(db, { userName: req.user.name, fromAccount: acc, original, notes: d.notes }));
     });
 
     priv.get("/api/accounts", async (req) => {
@@ -172,11 +173,31 @@ export function buildApp(db: DB, opts: Opts) {
       return { ok: true };
     });
 
+    const loadQuote = async (messageId: number, kind: "reply" | "forward") => {
+      const orig = db.prepare("SELECT from_addr, to_addr, date, subject FROM messages WHERE id = ?").get(messageId) as { from_addr: string; to_addr: string; date: string; subject: string };
+      const body = await getBody(db, messageId);
+      return { kind, from: orig.from_addr, to: orig.to_addr, date: orig.date, subject: orig.subject, html: body?.html ?? null, text: body?.text ?? null };
+    };
+
+    // Starting a reply or forward: the signature and the original mail, as HTML that
+    // goes into the one editable body (the colleague may cut parts of the original).
+    priv.post("/api/compose/start", async (req, reply) => {
+      const d = z.object({ quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional() }).parse(req.body ?? {});
+      let quoteHtml: string | null = null;
+      if (d.quote) {
+        const qAcc = messageAccount(db, d.quote.messageId);
+        if (qAcc === undefined || !allowedAccounts(db, req.user.id).has(qAcc)) return forbidden(reply);
+        quoteHtml = quoteParts(await loadQuote(d.quote.messageId, d.quote.kind)).html;
+      }
+      const sig = userSignature(req.user.id);
+      return { signatureHtml: sig ? signatureHtml(sig, sig.logo || undefined) : null, quoteHtml };
+    });
+
     priv.post("/api/send", async (req, reply) => {
       const m = z
         .object({
           accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(),
-          text: z.string().default(""), html: z.string().max(2_000_000).optional(), inReplyTo: z.string().optional(),
+          text: z.string().default(""), html: z.string().max(25_000_000).optional(), inReplyTo: z.string().optional(),
           withSignature: z.boolean().default(true),
           quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional(),
         })
@@ -187,11 +208,11 @@ export function buildApp(db: DB, opts: Opts) {
       if (m.quote) {
         const qAcc = messageAccount(db, m.quote.messageId);
         if (qAcc === undefined || !allowed.has(qAcc)) return forbidden(reply);
-        const orig = db.prepare("SELECT from_addr, to_addr, date, subject FROM messages WHERE id = ?").get(m.quote.messageId) as { from_addr: string; to_addr: string; date: string; subject: string };
-        const body = await getBody(db, m.quote.messageId);
-        quote = { kind: m.quote.kind, from: orig.from_addr, to: orig.to_addr, date: orig.date, subject: orig.subject, html: body?.html ?? null, text: body?.text ?? null };
+        quote = await loadQuote(m.quote.messageId, m.quote.kind);
       }
-      const body = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(req.user.id) : null, quote);
+      const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(req.user.id) : null, quote);
+      const inl = inlineImages(built.html);
+      const body = { ...built, html: inl.html, attachments: [...built.attachments, ...inl.attachments] };
       const info = await send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
       return { ok: true, messageId: info.messageId };
     });

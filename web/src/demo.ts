@@ -115,6 +115,17 @@ export const api = {
     ids.forEach((id) => (read ? mine().set(id, new Date().toISOString()) : mine().delete(id)));
     return delay({ queued: false });
   },
+  async composeStart(quote?: { messageId: number; kind: "reply" | "forward" }) {
+    const e = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const sg = me()?.signature;
+    const sigHtml = sg ? `<table cellpadding="0" cellspacing="0" style="font-size:13px;color:#333;margin-top:16px"><tr>${sg.logo ? `<td style="padding-right:12px;vertical-align:top"><img src="${sg.logo}" style="max-height:60px;max-width:160px"></td>` : ""}<td style="border-left:2px solid #0f6cbd;padding-left:10px"><b>${e(sg.name)}</b><br>${[sg.title, sg.company].filter(Boolean).map(e).join(", ")}<br>Tel: ${e(sg.phone)}<br>${e(sg.address)}</td></tr></table>` : null;
+    const o = quote && msgs.find((x) => x.id === quote.messageId);
+    const orig = o ? (o.html ?? e(o.body).replace(/\n/g, "<br>")) : "";
+    const quoteHtml = !o ? null : quote!.kind === "forward"
+      ? `<div>---------- Mesaj redirecționat ----------<br>De la: ${e(o.from_addr)}<br>Subiect: ${e(o.subject)}<br><br>${orig}</div>`
+      : `<div>Pe ${new Date(o.date).toLocaleString("ro-RO")}, ${e(o.from_addr)} a scris:<blockquote style="margin:4px 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex">${orig}</blockquote></div>`;
+    return delay({ signatureHtml: sigHtml, quoteHtml });
+  },
   async send(mail: { accountId: number; to: string; subject: string; text: string; html?: string; quote?: { messageId: number; kind: "reply" | "forward" } }) {
     const f = folders.find((x) => x.account_id === mail.accountId && x.special_use === "\\Sent")!;
     const body = mail.text;

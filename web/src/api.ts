@@ -60,11 +60,14 @@ export const api = {
   hide: (ids: number[], hidden: boolean) => queued("/api/messages/hide", { ids, hidden }),
   claim: (id: number, takeOver = false) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "POST", body: JSON.stringify({ takeOver }) }),
   release: (id: number) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "DELETE", body: "{}" }),
+  // Signature and original mail (as HTML) for the one editable body of a reply.
+  composeStart: (quote?: { messageId: number; kind: "reply" | "forward" }) =>
+    call<{ signatureHtml: string | null; quoteHtml: string | null }>("/api/compose/start", { method: "POST", body: JSON.stringify({ quote }) }),
   setAccountOrder: (ids: number[]) => call("/api/me/account-order", { method: "PUT", body: JSON.stringify({ ids }) }),
   me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean; signature: Signature | null }>("/api/me"),
   // Returns a draft for the compose window. Never sends.
   draft: (d: { accountId: number; messageId?: number; notes: string }) =>
-    call<{ text: string }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
+    call<{ text: string; note?: string | null }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
   admin: {
     ai: () => call<{ configured: boolean; keyHint: string | null; model: string }>("/api/admin/ai"),
     setAiKey: (apiKey: string | null) => call("/api/admin/ai", { method: "PUT", body: JSON.stringify({ apiKey }) }),

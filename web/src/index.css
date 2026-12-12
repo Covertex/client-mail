@@ -135,3 +135,6 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .claim-bar.mine { background: #e7f5ea; }
 .claim-bar.other { background: #fff4dc; }
 .claim-bar button.danger { background: #c0392b; color: #fff; border-color: #c0392b; }
+.editor-frame { width: 100%; height: 48vh; min-height: 260px; border: 1px solid #ccc; border-radius: 4px; background: #fff; flex: none; }
+.sig-toggle { margin-left: auto; font-size: 13px; display: flex; align-items: center; gap: 4px; }
+.ai-note { background: #fff4dc; border-radius: 4px; padding: 6px 8px; font-size: 13px; margin: 6px 0 0; }

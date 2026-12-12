@@ -60,3 +60,21 @@ describe("semnături", () => {
     expect(r.statusCode).toBe(400);
   });
 });
+
+describe("un singur corp editabil", () => {
+  it("imaginile data: devin atașamente cid, o singură dată fiecare", async () => {
+    const { inlineImages } = await import("../src/signature.js");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const r = inlineImages(`<p>x</p><img src="data:image/png;base64,${png}"><img alt="a" src='data:image/png;base64,${png}'><img src="https://x.ro/a.png">`);
+    expect(r.attachments).toHaveLength(1);
+    expect(r.html).not.toContain("data:");
+    expect(r.html.match(/cid:img1@covertex/g)).toHaveLength(2);
+    expect(r.html).toContain("https://x.ro/a.png");
+  });
+
+  it("nota pentru coleg nu ajunge în ciornă", async () => {
+    const { splitNote } = await import("../src/draft.js");
+    expect(splitNote("Bună ziua,\n\nCu stimă,\n###NOTA###\nAdresa e no-reply.")).toEqual({ text: "Bună ziua,\n\nCu stimă,", note: "Adresa e no-reply." });
+    expect(splitNote("Bună ziua")).toEqual({ text: "Bună ziua", note: null });
+  });
+});
