@@ -52,6 +52,16 @@ export function buildApp(db: DB, opts: Opts) {
     reply.code(code).send({ error: (err as Error).message });
   });
 
+  // Company logo for the login page and the top bar: the logo of the first mail account
+  // that has one in its signature. Public (the login page shows it), image only.
+  app.get("/api/brand/logo", async (_req, reply) => {
+    for (const r of db.prepare("SELECT signature FROM accounts WHERE signature IS NOT NULL ORDER BY id").all() as { signature: string }[]) {
+      const m = parseCompany(r.signature)?.logo.match(/^data:(image\/(png|jpeg|gif));base64,(.+)$/);
+      if (m) return reply.header("cache-control", "public, max-age=3600").type(m[1]).send(Buffer.from(m[3], "base64"));
+    }
+    return reply.code(404).send({ error: "Fără logo" });
+  });
+
   app.post("/api/login", async (req, reply) => {
     const { username, password } = z.object({ username: z.string(), password: z.string() }).parse(req.body);
     const u = db.prepare("SELECT * FROM users WHERE username = ?").get(username.trim().toLowerCase()) as

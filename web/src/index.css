@@ -7,7 +7,8 @@ button.ghost { border: none; background: transparent; }
 input, select, textarea { font: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; }
 .error { color: #c50f1f; }
 
-.login { max-width: 320px; margin: 15vh auto; display: flex; flex-direction: column; gap: 10px; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 2px 8px #0002; }
+.login-page { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; box-sizing: border-box; }
+.login { width: 100%; max-width: 320px; margin: 0 0 10vh; display: flex; flex-direction: column; gap: 10px; background: #fff; padding: 32px; border-radius: 8px; box-shadow: 0 2px 8px #0002; }
 .login button { background: var(--blue); color: #fff; border: none; padding: 8px; }
 
 .app { display: grid; grid-template-columns: 220px 360px 1fr; grid-template-rows: 48px 1fr; height: 100vh; }
@@ -224,3 +225,7 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .move-group { display: flex; flex-direction: column; gap: 2px; }
 .move-group > button.ghost { text-align: left; }
 .sig-legal { font-size: 11px; color: #888; margin-top: 6px; white-space: pre-line; max-width: 520px; }
+.login-logo { display: block; max-width: 220px; max-height: 70px; margin: 0 auto 4px; }
+.login h1 { text-align: center; margin: 4px 0 8px; }
+.top-logo { height: 28px; max-width: 120px; object-fit: contain; background: #fff; border-radius: 6px; padding: 3px 8px; }
+@media (max-width: 700px) { .top-logo { display: none; } }
