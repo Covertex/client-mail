@@ -153,10 +153,24 @@ export function buildApp(db: DB, opts: Opts) {
 
     priv.post("/api/send", async (req, reply) => {
       const m = z
-        .object({ accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(), text: z.string().default(""), inReplyTo: z.string().optional(), withSignature: z.boolean().default(true) })
+        .object({
+          accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(),
+          text: z.string().default(""), html: z.string().max(2_000_000).optional(), inReplyTo: z.string().optional(),
+          withSignature: z.boolean().default(true),
+          quote: z.object({ messageId: z.number(), kind: z.enum(["reply", "forward"]) }).optional(),
+        })
         .parse(req.body);
-      if (!allowedAccounts(db, req.user.id).has(m.accountId)) return forbidden(reply);
-      const body = buildBody(m.text, m.withSignature ? userSignature(req.user.id) : null);
+      const allowed = allowedAccounts(db, req.user.id);
+      if (!allowed.has(m.accountId)) return forbidden(reply);
+      let quote = null;
+      if (m.quote) {
+        const qAcc = messageAccount(db, m.quote.messageId);
+        if (qAcc === undefined || !allowed.has(qAcc)) return forbidden(reply);
+        const orig = db.prepare("SELECT from_addr, to_addr, date, subject FROM messages WHERE id = ?").get(m.quote.messageId) as { from_addr: string; to_addr: string; date: string; subject: string };
+        const body = await getBody(db, m.quote.messageId);
+        quote = { kind: m.quote.kind, from: orig.from_addr, to: orig.to_addr, date: orig.date, subject: orig.subject, html: body?.html ?? null, text: body?.text ?? null };
+      }
+      const body = buildBody({ text: m.text, html: m.html }, m.withSignature ? userSignature(req.user.id) : null, quote);
       const info = await send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
       return { ok: true, messageId: info.messageId };
     });

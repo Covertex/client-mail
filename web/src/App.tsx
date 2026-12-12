@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import DOMPurify from "dompurify";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { SignaturePreview } from "./Signature";
+import { MailFrame, textToHtml } from "./MailFrame";
 import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Signature } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
@@ -36,7 +36,11 @@ function Login({ onDone }: { onDone: () => void }) {
   );
 }
 
-interface Draft { accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string; replyToId?: number; quote?: string }
+interface Draft {
+  accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string;
+  replyToId?: number;                       // message the AI assistant answers
+  quote?: { kind: "reply" | "forward"; message: MessageFull };  // original kept with its formatting
+}
 
 // AI helper: the colleague writes price and notes, the assistant writes a draft
 // into the message box. Sending stays a manual click on "Trimite".
@@ -64,30 +68,56 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
 function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: string | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
   const [withSig, setWithSig] = useState(!!signature);
-  const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
+  const [showQuote, setShowQuote] = useState(false);
+  const editor = useRef<HTMLDivElement>(null);
+  const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) =>
     setD({ ...d, [k]: k === "accountId" ? Number(e.target.value) : e.target.value });
+  const fmt = (cmd: string) => { editor.current?.focus(); document.execCommand(cmd); };
+  const q = d.quote;
   return (
     <div className="overlay">
       <div className="compose">
-        <div className="compose-head"><b>Mesaj nou</b><button className="ghost" onClick={() => onClose(null)}>✕</button></div>
+        <div className="compose-head"><b>{q?.kind === "forward" ? "Redirecționare" : q ? "Răspuns" : "Mesaj nou"}</b><button className="ghost" onClick={() => onClose(null)}>✕</button></div>
         <label>De la <select value={d.accountId} onChange={upd("accountId")}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.email})</option>)}</select></label>
         <label>Către <input value={d.to} onChange={upd("to")} /></label>
         <label>Cc <input value={d.cc} onChange={upd("cc")} /></label>
         <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
-        {aiEnabled && <Assistant draft={d} onText={(t) => setD((cur) => ({ ...cur, text: t + (cur.quote ?? "") }))} />}
-        <textarea value={d.text} onChange={upd("text")} rows={14} />
+        {aiEnabled && <Assistant draft={d} onText={(t) => { if (editor.current) editor.current.innerHTML = textToHtml(t); }} />}
+        <div className="toolbar">
+          <button type="button" title="Îngroșat" onMouseDown={(e) => { e.preventDefault(); fmt("bold"); }}><b>B</b></button>
+          <button type="button" title="Cursiv" onMouseDown={(e) => { e.preventDefault(); fmt("italic"); }}><i>I</i></button>
+          <button type="button" title="Subliniat" onMouseDown={(e) => { e.preventDefault(); fmt("underline"); }}><u>U</u></button>
+          <button type="button" title="Listă" onMouseDown={(e) => { e.preventDefault(); fmt("insertUnorderedList"); }}>• Listă</button>
+        </div>
+        <div ref={editor} className="editor" contentEditable suppressContentEditableWarning
+          dangerouslySetInnerHTML={{ __html: textToHtml(draft.text) }} />
         {signature && (
           <div className="sig-box">
             <label className="check"><input type="checkbox" checked={withSig} onChange={(e) => setWithSig(e.target.checked)} /> Adaugă semnătura</label>
             {withSig && <SignaturePreview sig={signature} />}
           </div>
         )}
+        {q && (
+          <div className="quote-box">
+            <button type="button" className="ghost quote-toggle" onClick={() => setShowQuote(!showQuote)}>
+              {showQuote ? "▾" : "▸"} {q.kind === "forward" ? "Mesajul redirecționat" : `Mesajul original de la ${senderName(q.message.from_addr)}`} (se trimite cu aspectul original)
+            </button>
+            {showQuote && (q.message.body?.html
+              ? <MailFrame html={q.message.body.html} className="quote-frame" />
+              : <pre className="body text">{q.message.body?.text}</pre>)}
+          </div>
+        )}
         {err && <p className="error">{err}</p>}
         <div className="compose-actions">
-          <button disabled={busy || !d.to} onClick={async () => {
+          <button className="primary" disabled={busy || !d.to} onClick={async () => {
             setBusy(true);
             try {
-              const r = await api.send({ accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject, text: d.text, inReplyTo: d.inReplyTo, withSignature: withSig });
+              const el = editor.current!;
+              const r = await api.send({
+                accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject,
+                text: el.innerText, html: el.innerHTML, inReplyTo: d.inReplyTo, withSignature: withSig,
+                quote: q ? { messageId: q.message.id, kind: q.kind } : undefined,
+              });
               onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
             } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
           }}>Trimite</button>
@@ -181,17 +211,19 @@ export default function App() {
     ({ accountId: account?.id ?? accounts[0]?.id, to: "", cc: "", subject: "", text: "", ...over });
   const reply = (all: boolean) => {
     if (!open) return;
-    const quote = `\n\n--- ${senderName(open.from_addr)} a scris pe ${new Date(open.date).toLocaleString("ro-RO")}:\n` +
-      (open.body?.text ?? "").split("\n").map((l) => `> ${l}`).join("\n");
     setDraft(newDraft({
       to: open.from_addr,
       cc: all ? open.to_addr : "",
       subject: open.subject.match(/^re:/i) ? open.subject : `Re: ${open.subject}`,
-      text: quote, quote,
       inReplyTo: open.message_id ?? undefined,
       replyToId: open.id,
+      quote: { kind: "reply", message: open },
     }));
   };
+  const forward = () => open && setDraft(newDraft({
+    subject: open.subject.match(/^fw:/i) ? open.subject : `Fw: ${open.subject}`,
+    quote: { kind: "forward", message: open },
+  }));
 
   return (
     <div className={`app ${open ? "reading" : folderId ? "listing" : ""}`}>
@@ -268,11 +300,11 @@ export default function App() {
             <div className="actions">
               <button onClick={() => reply(false)}>Răspunde</button>
               <button onClick={() => reply(true)}>Răspunde tuturor</button>
-              <button onClick={() => open && setDraft(newDraft({ subject: `Fw: ${open.subject}`, text: `\n\n--- Mesaj redirecționat ---\n${open.body?.text ?? ""}` }))}>Redirecționează</button>
+              <button onClick={forward}>Redirecționează</button>
               <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             {open.body?.html
-              ? <iframe className="body" sandbox="allow-popups" srcDoc={DOMPurify.sanitize(open.body.html)} title="mesaj" />
+              ? <MailFrame html={open.body.html} />
               : <pre className="body text">{open.body?.text ?? "Conținutul nu e disponibil offline."}</pre>}
           </>
         ) : <p className="empty">Selectează un mesaj.</p>}

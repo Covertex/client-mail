@@ -23,6 +23,16 @@ function setup() {
   return { app, draftReply, sendMail, login };
 }
 
+describe("răspuns cu mailul original", () => {
+  it("nu permite citarea unui mail dintr-un cont la care utilizatorul nu are acces", async () => {
+    const ctx = setup();
+    const ana = await ctx.login("ana");
+    const r = await ctx.app.inject({ method: "POST", url: "/api/send", headers: h(ana), payload: { accountId: 1, to: "a@b.ro", subject: "Fw", text: "x", quote: { messageId: 2, kind: "forward" } } });
+    expect(r.statusCode).toBe(403);
+    expect(ctx.sendMail).not.toHaveBeenCalled();
+  });
+});
+
 describe("ciornă AI", () => {
   let ctx: ReturnType<typeof setup>;
   beforeEach(() => (ctx = setup()));

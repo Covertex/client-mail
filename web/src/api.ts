@@ -72,7 +72,7 @@ export const api = {
       call(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) }),
     deleteUser: (id: number) => call(`/api/admin/users/${id}`, { method: "DELETE" }),
   },
-  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; inReplyTo?: string; withSignature?: boolean }) => queued("/api/send", mail),
+  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; html?: string; inReplyTo?: string; withSignature?: boolean; quote?: { messageId: number; kind: "reply" | "forward" } }) => queued("/api/send", mail),
 };
 
 // Writes made offline wait in an outbox on the device and go out when the connection returns.

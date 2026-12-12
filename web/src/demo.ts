@@ -25,7 +25,7 @@ let folders = accounts.flatMap((a, i) => specials.map((s, j) => ({ id: i * 3 + j
 
 const now = Date.now();
 const H = 3_600_000;
-type Msg = MessageRow & { folder_id: number; body: string; message_id: string };
+type Msg = MessageRow & { folder_id: number; body: string; html?: string; message_id: string };
 const sample: [number, string, string, string, number][] = [
   [1, "Ion Popescu <ion@client.example>", "Ofertă folie PVC 500 mp", "Bună ziua,\n\nAș dori o ofertă pentru 500 mp de folie PVC transparentă, 0,5 mm, livrare în Cluj.\n\nMulțumesc,\nIon Popescu", 0.3],
   [1, "Maria Ionescu <maria@firma.example>", "Programare montaj terasă", "Bună ziua,\n\nPutem programa montajul pentru joi dimineață?\n\nO zi bună,\nMaria", 2],
@@ -44,6 +44,11 @@ const msgs: Msg[] = sample.map(([folder_id, from, subject, body, hoursAgo], i) =
   date: new Date(now - hoursAgo * H).toISOString(), snippet: body.replace(/\s+/g, " ").slice(0, 120),
   has_attachments: subject.startsWith("Factura") ? 1 : 0, flagged: 0, is_read: 0, message_id: `<demo${i}@covertex>`,
 }));
+// One formatted newsletter-style mail, to show that HTML keeps its look in replies too.
+msgs[0].html = `<div style="font-family:Arial,sans-serif"><p>Bună ziua,</p><p>Aș dori o ofertă pentru <b style="color:#c0392b">500 mp</b> de folie PVC transparentă:</p>
+<table style="border-collapse:collapse"><tr style="background:#1f6fb2;color:#fff"><th style="padding:4px 10px">Produs</th><th style="padding:4px 10px">Cantitate</th></tr>
+<tr><td style="border:1px solid #ccc;padding:4px 10px">Folie PVC 0,5 mm</td><td style="border:1px solid #ccc;padding:4px 10px">500 mp</td></tr></table>
+<p>Livrare în <i>Cluj</i>.</p><p>Mulțumesc,<br><span style="color:#1f6fb2;font-weight:bold">Ion Popescu</span><br><small>Client SRL</small></p></div>`;
 // Who has read what: the whole point of the app. Ana already read two mails.
 const reads = new Map<string, Map<number, string>>(users.map((u) => [u.username, new Map()]));
 reads.get("ana")!.set(3, new Date(now - 4 * H).toISOString()).set(5, new Date(now - 40 * H).toISOString());
@@ -89,7 +94,7 @@ export const api = {
     const readBy = users.filter((u) => reads.get(u.username)?.has(id))
       .map((u) => ({ display_name: u.display_name, read_at: reads.get(u.username)!.get(id)! }))
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
-    return ok<MessageFull>({ ...m, body: { html: null, text: m.body }, readBy });
+    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body }, readBy });
   },
   async hide(ids: number[], hidden: boolean) {
     ids.forEach((id) => (hidden ? myHidden().add(id) : myHidden().delete(id)));
@@ -100,10 +105,12 @@ export const api = {
     ids.forEach((id) => (read ? mine().set(id, new Date().toISOString()) : mine().delete(id)));
     return delay({ queued: false });
   },
-  async send(mail: { accountId: number; to: string; subject: string; text: string }) {
+  async send(mail: { accountId: number; to: string; subject: string; text: string; html?: string; quote?: { messageId: number; kind: "reply" | "forward" } }) {
     const f = folders.find((x) => x.account_id === mail.accountId && x.special_use === "\\Sent")!;
     const body = mail.text;
-    msgs.push({ id: msgs.length + 1, folder_id: f.id, from_addr: accounts.find((a) => a.id === mail.accountId)!.email, to_addr: mail.to,
+    const o = mail.quote && msgs.find((x) => x.id === mail.quote!.messageId);
+    const html = o ? `${mail.html ?? ""}<br><div>Pe ${new Date(o.date).toLocaleString("ro-RO")}, ${o.from_addr.replace(/</g, "&lt;")} a scris:</div><blockquote style="margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex">${o.html ?? o.body.replace(/</g, "&lt;").replace(/\n/g, "<br>")}</blockquote>` : mail.html;
+    msgs.push({ html, id: msgs.length + 1, folder_id: f.id, from_addr: accounts.find((a) => a.id === mail.accountId)!.email, to_addr: mail.to,
       subject: mail.subject, body, date: new Date().toISOString(), snippet: body.slice(0, 120), has_attachments: 0, flagged: 0, is_read: 0, message_id: "" });
     mine().set(msgs.length, new Date().toISOString());
     return delay({ queued: false });

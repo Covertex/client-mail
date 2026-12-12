@@ -47,19 +47,51 @@ export function logoAttachment(sig: Signature) {
   return { filename: `logo.${m[2] === "jpeg" ? "jpg" : m[2]}`, content: Buffer.from(m[3], "base64"), contentType: m[1], cid: "semnatura-logo" };
 }
 
-// Turns the plain-text body from the compose box into the final email (text + HTML),
-// adding the sender's signature right after the colleague's text and before any quoted mail.
-export function buildBody(body: string, sig: Signature | null, quoteMarker = "\n\n--- ") {
-  const idx = body.indexOf(quoteMarker);
-  const main = idx >= 0 ? body.slice(0, idx) : body;
-  const quote = idx >= 0 ? body.slice(idx) : "";
+export interface Quote {
+  kind: "reply" | "forward";
+  from: string;
+  to: string;
+  date: string;
+  subject: string;
+  html: string | null;
+  text: string | null;
+}
+
+// Keeps only what is inside <body> so the original mail can be nested in ours.
+function innerBody(html: string) {
+  const m = html.match(/<body[^>]*>([\s\S]*)<\/body>/i);
+  return (m ? m[1] : html).replace(/<\/?(html|head|body)[^>]*>/gi, "");
+}
+
+function quoteParts(q: Quote) {
+  const when = new Date(q.date).toLocaleString("ro-RO", { timeZone: "Europe/Bucharest" });
+  const origHtml = q.html ? innerBody(q.html) : esc(q.text ?? "").replace(/\n/g, "<br>");
+  const origText = q.text ?? "";
+  if (q.kind === "forward") {
+    const head = [`---------- Mesaj redirecționat ----------`, `De la: ${q.from}`, `Data: ${when}`, `Subiect: ${q.subject}`, `Către: ${q.to}`];
+    return {
+      text: `\n\n${head.join("\n")}\n\n${origText}`,
+      html: `<div style="margin-top:16px">${head.map(esc).join("<br>")}<br><br>${origHtml}</div>`,
+    };
+  }
+  const head = `Pe ${when}, ${q.from} a scris:`;
+  return {
+    text: `\n\n${head}\n${origText.split("\n").map((l) => `> ${l}`).join("\n")}`,
+    html: `<div style="margin-top:16px">${esc(head)}<blockquote style="margin:4px 0 0 .8ex;border-left:2px solid #ccc;padding-left:1ex">${origHtml}</blockquote></div>`,
+  };
+}
+
+// Builds the final email (text + HTML): the colleague's message, their signature,
+// then the original mail with its own formatting (for replies and forwards).
+export function buildBody(main: { text: string; html?: string }, sig: Signature | null, quote?: Quote | null) {
   const logo = sig ? logoAttachment(sig) : null;
-  const toHtml = (t: string) => esc(t).replace(/\n/g, "<br>");
-  const text = sig ? `${main.trimEnd()}\n\n-- \n${signatureText(sig)}${quote}` : body;
+  const mainHtml = main.html ?? esc(main.text.trimEnd()).replace(/\n/g, "<br>");
+  const q = quote ? quoteParts(quote) : null;
+  const text = main.text.trimEnd() + (sig ? `\n\n-- \n${signatureText(sig)}` : "") + (q?.text ?? "");
   const html =
-    `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">${toHtml(main.trimEnd())}` +
+    `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px">${mainHtml}` +
     (sig ? signatureHtml(sig, logo?.cid) : "") +
-    (quote ? `<div style="color:#555;margin-top:16px">${toHtml(quote.trimStart())}</div>` : "") +
-    `</div>`;
+    `</div>` +
+    (q?.html ?? "");
   return { text, html, attachments: logo ? [logo] : [] };
 }

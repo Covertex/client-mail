@@ -40,9 +40,14 @@ describe("semnături", () => {
   });
 
   it("semnătura stă înaintea mesajului citat, iar textul e escapat în HTML", () => {
-    const b = buildBody("Mulțumesc <b>\n\n--- Ion a scris:\n> salut", { name: "Ana", title: "", company: "", phone: "", address: "", website: "", logo: "" });
-    expect(b.text.indexOf("Ana")).toBeLessThan(b.text.indexOf("Ion a scris"));
+    const b = buildBody({ text: "Mulțumesc <b>" }, { name: "Ana", title: "", company: "", phone: "", address: "", website: "", logo: "" },
+      { kind: "reply", from: "Ion <ion@x.ro>", to: "office@x.ro", date: "2026-12-01T10:00:00Z", subject: "Ofertă", html: "<html><body><p style=\"color:red\">Original <img src=\"https://x/logo.png\"></p></body></html>", text: "Original" });
+    expect(b.text.indexOf("Ana")).toBeLessThan(b.text.indexOf("Ion <ion@x.ro> a scris"));
+    expect(b.text).toContain("> Original");
     expect(b.html).toContain("Mulțumesc &lt;b&gt;");
+    // Original keeps its formatting and images, nested in a blockquote after the signature.
+    expect(b.html).toMatch(/<blockquote[^>]*><p style="color:red">Original <img src="https:\/\/x\/logo.png"><\/p><\/blockquote>/);
+    expect(b.html.indexOf("Ana")).toBeLessThan(b.html.indexOf("<blockquote"));
   });
 
   it("refuză un logo care nu e imagine", async () => {
