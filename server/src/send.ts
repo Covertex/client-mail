@@ -1,7 +1,7 @@
 import nodemailer from "nodemailer";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
-import type { AccountRow } from "./sync.js";
+import { imapClient, type AccountRow } from "./sync.js";
 
 export async function sendMail(
   db: DB,
@@ -16,7 +16,7 @@ export async function sendMail(
     secure: acc.smtp_port === 465,
     auth: { user: acc.username, pass: decrypt(acc.password_enc) },
   });
-  return transport.sendMail({
+  const message = {
     from: acc.email,
     to: mail.to,
     cc: mail.cc,
@@ -25,5 +25,19 @@ export async function sendMail(
     text: mail.text,
     inReplyTo: mail.inReplyTo,
     references: mail.inReplyTo,
-  });
+  };
+  const info = await transport.sendMail(message);
+  // Gmail saves sent mail by itself; cPanel servers (Cyberfolk) don't, so we copy it to Sent.
+  if (acc.smtp_host !== "smtp.gmail.com") {
+    const sent = db.prepare("SELECT path FROM folders WHERE account_id = ? AND special_use = '\\Sent'").get(accountId) as { path: string } | undefined;
+    if (sent) {
+      const raw = await new Promise<Buffer>((resolve, reject) =>
+        nodemailer.createTransport({ streamTransport: true, buffer: true }).sendMail({ ...message, messageId: info.messageId }, (err, r) =>
+          err ? reject(err) : resolve(r!.message as Buffer)));
+      const client = imapClient(acc);
+      await client.connect();
+      try { await client.append(sent.path, raw, ["\\Seen"]); } finally { await client.logout().catch(() => {}); }
+    }
+  }
+  return info;
 }

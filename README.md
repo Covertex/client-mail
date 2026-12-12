@@ -4,7 +4,7 @@ Client de mail pentru echipă: mai multe conturi Gmail și Cyberfolk într-un si
 cu **necitite separate pentru fiecare coleg**.
 
 - `server/`: server Node.js care sincronizează conturile prin IMAP, ține minte cine ce a citit și trimite prin SMTP.
-- `web/` (urmează): aplicație web instalabilă (PWA) pentru PC și telefon, cu funcționare offline.
+- `web/`: aplicație web instalabilă (PWA) pentru PC și telefon, cu funcționare offline.
 
 ## Pornire server (dezvoltare)
 
@@ -17,3 +17,13 @@ npm run admin -- add-gmail cont@gmail.com <parola-de-aplicatie> "Cont Gmail"
 npm run admin -- add-imap office@domeniu.ro <parola> mail.domeniu.ro mail.domeniu.ro "Office"
 npm run dev
 ```
+
+## Pornire interfață (dezvoltare)
+
+```bash
+cd web
+npm install
+npm run dev   # http://localhost:5173, cererile /api merg la serverul de pe portul 3000
+```
+
+Pe telefon: deschideți adresa aplicației în browser și alegeți „Adaugă pe ecranul principal”.

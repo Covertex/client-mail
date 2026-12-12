@@ -1,0 +1,75 @@
+import { get, set } from "idb-keyval";
+
+const BASE = import.meta.env.VITE_API_URL ?? "";
+
+export interface Folder { id: number; account_id: number; name: string; special_use: string | null; unread: number }
+export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
+export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null } | null; readBy: { display_name: string; read_at: string }[] }
+
+export const session = {
+  get token() { return localStorage.getItem("token"); },
+  get name() { return localStorage.getItem("name") ?? ""; },
+  save(token: string, name: string) { localStorage.setItem("token", token); localStorage.setItem("name", name); },
+  clear() { localStorage.removeItem("token"); localStorage.removeItem("name"); },
+};
+
+async function call<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers: { "content-type": "application/json", ...(session.token ? { authorization: `Bearer ${session.token}` } : {}), ...init?.headers },
+  });
+  if (res.status === 401) { session.clear(); location.reload(); }
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
+  return res.json();
+}
+
+// Reads go to the network first and fall back to the copy saved on this device,
+// so the app keeps working offline with whatever was loaded before.
+async function cached<T>(key: string, path: string): Promise<{ data: T; offline: boolean }> {
+  try {
+    const data = await call<T>(path);
+    await set(key, data);
+    return { data, offline: false };
+  } catch (e) {
+    const data = await get<T>(key);
+    if (data !== undefined) return { data, offline: true };
+    throw e;
+  }
+}
+
+export const api = {
+  login: (username: string, password: string) =>
+    call<{ token: string; name: string }>("/api/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+  accounts: () => cached<Account[]>("accounts", "/api/accounts"),
+  messages: (folderId: number) => cached<MessageRow[]>(`folder:${folderId}`, `/api/folders/${folderId}/messages?limit=200`),
+  message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
+  setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
+  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; inReplyTo?: string }) => queued("/api/send", mail),
+};
+
+// Writes made offline wait in an outbox on the device and go out when the connection returns.
+type Pending = { path: string; body: unknown };
+async function queued(path: string, body: unknown) {
+  try {
+    await call(path, { method: "POST", body: JSON.stringify(body) });
+    return { queued: false };
+  } catch (e) {
+    if (navigator.onLine) throw e;
+    const box = (await get<Pending[]>("outbox")) ?? [];
+    box.push({ path, body });
+    await set("outbox", box);
+    return { queued: true };
+  }
+}
+
+export async function flushOutbox() {
+  const box = (await get<Pending[]>("outbox")) ?? [];
+  const left: Pending[] = [];
+  for (const p of box) {
+    try { await call(p.path, { method: "POST", body: JSON.stringify(p.body) }); } catch { left.push(p); }
+  }
+  await set("outbox", left);
+  return box.length - left.length;
+}
+window.addEventListener("online", () => void flushOutbox());

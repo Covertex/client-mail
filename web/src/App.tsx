@@ -1,0 +1,197 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import DOMPurify from "dompurify";
+import { api, flushOutbox, session, type Account, type MessageFull, type MessageRow } from "./api";
+
+const FOLDER_LABELS: Record<string, string> = {
+  "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
+};
+const FOLDER_ORDER = ["\\Inbox", "\\Sent", "\\Drafts", "\\Junk", "\\Trash"];
+
+function formatDate(iso: string) {
+  const d = new Date(iso);
+  const today = new Date();
+  return d.toDateString() === today.toDateString()
+    ? d.toLocaleTimeString("ro-RO", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString("ro-RO", { day: "2-digit", month: "short" });
+}
+const senderName = (from: string) => from.replace(/<.*>/, "").trim() || from;
+
+function Login({ onDone }: { onDone: () => void }) {
+  const [u, setU] = useState(""); const [p, setP] = useState(""); const [err, setErr] = useState("");
+  return (
+    <form className="login" onSubmit={async (e) => {
+      e.preventDefault();
+      try { const r = await api.login(u, p); session.save(r.token, r.name); onDone(); }
+      catch (x) { setErr(String((x as Error).message)); }
+    }}>
+      <h1>Mail echipă</h1>
+      <input placeholder="Utilizator" value={u} onChange={(e) => setU(e.target.value)} autoComplete="username" />
+      <input placeholder="Parolă" type="password" value={p} onChange={(e) => setP(e.target.value)} autoComplete="current-password" />
+      <button type="submit">Intră</button>
+      {err && <p className="error">{err}</p>}
+    </form>
+  );
+}
+
+interface Draft { accountId: number; to: string; cc: string; subject: string; text: string; inReplyTo?: string }
+
+function Compose({ accounts, draft, onClose }: { accounts: Account[]; draft: Draft; onClose: (sent: string | null) => void }) {
+  const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
+    setD({ ...d, [k]: k === "accountId" ? Number(e.target.value) : e.target.value });
+  return (
+    <div className="overlay">
+      <div className="compose">
+        <div className="compose-head"><b>Mesaj nou</b><button className="ghost" onClick={() => onClose(null)}>✕</button></div>
+        <label>De la <select value={d.accountId} onChange={upd("accountId")}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.email})</option>)}</select></label>
+        <label>Către <input value={d.to} onChange={upd("to")} /></label>
+        <label>Cc <input value={d.cc} onChange={upd("cc")} /></label>
+        <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
+        <textarea value={d.text} onChange={upd("text")} rows={14} />
+        {err && <p className="error">{err}</p>}
+        <div className="compose-actions">
+          <button disabled={busy || !d.to} onClick={async () => {
+            setBusy(true);
+            try {
+              const r = await api.send({ ...d, cc: d.cc || undefined });
+              onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
+            } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
+          }}>Trimite</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [logged, setLogged] = useState(!!session.token);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [folderId, setFolderId] = useState<number | null>(null);
+  const [messages, setMessages] = useState<MessageRow[]>([]);
+  const [open, setOpen] = useState<MessageFull | null>(null);
+  const [offline, setOffline] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [toast, setToast] = useState("");
+  const [search, setSearch] = useState("");
+  const [onlyUnread, setOnlyUnread] = useState(false);
+
+  const loadAccounts = useCallback(async () => {
+    const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
+    setFolderId((cur) => cur ?? r.data[0]?.folders.find((f) => f.special_use === "\\Inbox")?.id ?? null);
+  }, []);
+  const loadMessages = useCallback(async () => {
+    if (folderId == null) return;
+    const r = await api.messages(folderId); setMessages(r.data); setOffline(r.offline);
+  }, [folderId]);
+
+  useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
+  useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
+  useEffect(() => {
+    if (!logged) return;
+    const t = setInterval(() => { void flushOutbox(); void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); }, 30_000);
+    return () => clearInterval(t);
+  }, [logged, loadAccounts, loadMessages]);
+  useEffect(() => { if (toast) { const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); } }, [toast]);
+
+  const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
+  const account = accounts.find((a) => a.id === folder?.account_id);
+  const visible = messages.filter((m) =>
+    (!onlyUnread || !m.is_read) &&
+    (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
+
+  if (!logged) return <Login onDone={() => setLogged(true)} />;
+
+  const openMessage = async (m: MessageRow) => {
+    const r = await api.message(m.id);
+    setOpen(r.data);
+    if (!m.is_read) {
+      setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
+      if (r.offline) void api.setRead([m.id], true);
+      void loadAccounts();
+    }
+  };
+  const toggleRead = async (m: MessageRow) => {
+    await api.setRead([m.id], !m.is_read);
+    setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
+    void loadAccounts();
+  };
+  const newDraft = (over: Partial<Draft> = {}): Draft =>
+    ({ accountId: account?.id ?? accounts[0]?.id, to: "", cc: "", subject: "", text: "", ...over });
+  const reply = (all: boolean) => open && setDraft(newDraft({
+    to: open.from_addr,
+    cc: all ? open.to_addr : "",
+    subject: open.subject.match(/^re:/i) ? open.subject : `Re: ${open.subject}`,
+    text: `\n\n--- ${senderName(open.from_addr)} a scris pe ${new Date(open.date).toLocaleString("ro-RO")}:\n` +
+      (open.body?.text ?? "").split("\n").map((l) => `> ${l}`).join("\n"),
+    inReplyTo: open.message_id ?? undefined,
+  }));
+
+  return (
+    <div className={`app ${open ? "reading" : folderId ? "listing" : ""}`}>
+      <header className="topbar">
+        <button className="primary" onClick={() => setDraft(newDraft())}>✉ Mesaj nou</button>
+        <input className="search" placeholder="Caută" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {offline && <span className="offline">Offline</span>}
+        <span className="user">{session.name}</span>
+        <button className="ghost" onClick={() => { session.clear(); setLogged(false); }}>Ieșire</button>
+      </header>
+
+      <nav className="folders">
+        {accounts.map((a) => (
+          <div key={a.id} className="account">
+            <div className="account-name" title={a.last_error ?? a.email}>{a.name}{a.last_error && " ⚠"}</div>
+            {[...a.folders].sort((x, y) => FOLDER_ORDER.indexOf(x.special_use ?? "") - FOLDER_ORDER.indexOf(y.special_use ?? "")).map((f) => (
+              <button key={f.id} className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => setFolderId(f.id)}>
+                <span>{FOLDER_LABELS[f.special_use ?? ""] ?? f.name}</span>
+                {f.unread > 0 && f.special_use !== "\\Sent" && <b>{f.unread}</b>}
+              </button>
+            ))}
+          </div>
+        ))}
+      </nav>
+
+      <section className="list">
+        <div className="list-head">
+          <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
+          <b>{account?.name} · {FOLDER_LABELS[folder?.special_use ?? ""] ?? folder?.name}</b>
+          <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
+        </div>
+        {visible.map((m) => (
+          <div key={m.id} className={`row ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""}`} onClick={() => openMessage(m)}>
+            <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
+            <div className="row-subject">{m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}</div>
+            {m.snippet && <div className="row-snippet">{m.snippet}</div>}
+            <button className="ghost mark" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "○" : "●"}</button>
+          </div>
+        ))}
+        {!visible.length && <p className="empty">Niciun mesaj.</p>}
+      </section>
+
+      <article className="reader">
+        {open ? (
+          <>
+            <button className="ghost back" onClick={() => setOpen(null)}>‹ Înapoi</button>
+            <h2>{open.subject || "(fără subiect)"}</h2>
+            <div className="meta">
+              <div><b>{open.from_addr}</b></div>
+              <div>Către: {open.to_addr}</div>
+              <div>{new Date(open.date).toLocaleString("ro-RO")}</div>
+              <div className="readby">Citit de: {open.readBy.map((r) => r.display_name).join(", ") || "nimeni"}</div>
+            </div>
+            <div className="actions">
+              <button onClick={() => reply(false)}>Răspunde</button>
+              <button onClick={() => reply(true)}>Răspunde tuturor</button>
+              <button onClick={() => open && setDraft(newDraft({ subject: `Fw: ${open.subject}`, text: `\n\n--- Mesaj redirecționat ---\n${open.body?.text ?? ""}` }))}>Redirecționează</button>
+            </div>
+            {open.body?.html
+              ? <iframe className="body" sandbox="allow-popups" srcDoc={DOMPurify.sanitize(open.body.html)} title="mesaj" />
+              : <pre className="body text">{open.body?.text ?? "Conținutul nu e disponibil offline."}</pre>}
+          </>
+        ) : <p className="empty">Selectează un mesaj.</p>}
+      </article>
+
+      {draft && <Compose accounts={accounts} draft={draft} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}

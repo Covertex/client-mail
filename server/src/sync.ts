@@ -35,8 +35,8 @@ function addr(list?: { name?: string; address?: string }[]) {
 
 export async function syncAccount(db: DB, acc: AccountRow) {
   const client = imapClient(acc);
-  await client.connect();
   try {
+    await client.connect();
     const boxes = await client.list();
     for (const box of boxes) {
       const isInbox = box.path.toUpperCase() === "INBOX";
