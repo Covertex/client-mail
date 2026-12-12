@@ -64,6 +64,7 @@ export async function syncAccount(db: DB, acc: AccountRow) {
   try {
     await client.connect();
     const boxes = await client.list();
+    const failed: string[] = [];
     for (const box of boxes) {
       const isInbox = box.path.toUpperCase() === "INBOX";
       const special = isInbox ? "\\Inbox" : box.specialUse;
@@ -80,64 +81,74 @@ export async function syncAccount(db: DB, acc: AccountRow) {
         .prepare("SELECT id, uid_validity, last_uid FROM folders WHERE account_id = ? AND path = ?")
         .get(acc.id, box.path) as { id: number; uid_validity: string | null; last_uid: number };
 
-      const lock = await client.getMailboxLock(box.path);
+      // One folder failing (e.g. a Gmail label the server refuses) must not stop the others.
       try {
-        const mb = client.mailbox;
-        if (!mb) continue;
-        const validity = String(mb.uidValidity);
-        if (folder.uid_validity && folder.uid_validity !== validity) {
-          // Server renumbered the folder: drop our copy and re-fetch.
-          db.prepare("DELETE FROM messages WHERE folder_id = ?").run(folder.id);
-          folder.last_uid = 0;
-        }
-
-        const range = folder.last_uid > 0
-          ? { uid: `${folder.last_uid + 1}:*` }
-          : { since: new Date(Date.now() - INITIAL_DAYS * 86400_000) };
-        const uids = (await client.search(range, { uid: true })) || [];
-        const fresh = uids.filter((u) => u > folder.last_uid);
-
-        const insert = db.prepare(
-          `INSERT OR IGNORE INTO messages
-           (folder_id, uid, message_id, subject, from_addr, to_addr, date, snippet, has_attachments, flagged)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        );
-        let maxUid = folder.last_uid;
-        const arrived: { uid: number; from: string; to: string; subject: string; date: string }[] = [];
-        if (fresh.length) {
-          for await (const msg of client.fetch(fresh, { uid: true, envelope: true, flags: true, bodyStructure: true }, { uid: true })) {
-            const env = msg.envelope;
-            const hasAtt = JSON.stringify(msg.bodyStructure ?? {}).includes('"disposition":"attachment"');
-            insert.run(
-              folder.id, msg.uid, env?.messageId ?? null, env?.subject ?? "",
-              addr(env?.from), addr(env?.to), new Date(env?.date ?? Date.now()).toISOString(),
-              null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0
-            );
-            maxUid = Math.max(maxUid, msg.uid);
-            arrived.push({ uid: msg.uid, from: addr(env?.from), to: addr(env?.to), subject: env?.subject ?? "", date: new Date(env?.date ?? Date.now()).toISOString() });
+        const lock = await client.getMailboxLock(box.path);
+        try {
+          const mb = client.mailbox;
+          if (!mb) continue;
+          const validity = String(mb.uidValidity);
+          if (folder.uid_validity && folder.uid_validity !== validity) {
+            // Server renumbered the folder: drop our copy and re-fetch.
+            db.prepare("DELETE FROM messages WHERE folder_id = ?").run(folder.id);
+            folder.last_uid = 0;
           }
+
+          const range = folder.last_uid > 0
+            ? { uid: `${folder.last_uid + 1}:*` }
+            : { since: new Date(Date.now() - INITIAL_DAYS * 86400_000) };
+          const uids = (await client.search(range, { uid: true })) || [];
+          const fresh = uids.filter((u) => u > folder.last_uid);
+
+          const insert = db.prepare(
+            `INSERT OR IGNORE INTO messages
+             (folder_id, uid, message_id, subject, from_addr, to_addr, date, snippet, has_attachments, flagged)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          );
+          let maxUid = folder.last_uid;
+          const arrived: { uid: number; from: string; to: string; subject: string; date: string }[] = [];
+          if (fresh.length) {
+            for await (const msg of client.fetch(fresh, { uid: true, envelope: true, flags: true, bodyStructure: true }, { uid: true })) {
+              const env = msg.envelope;
+              const hasAtt = JSON.stringify(msg.bodyStructure ?? {}).includes('"disposition":"attachment"');
+              insert.run(
+                folder.id, msg.uid, env?.messageId ?? null, env?.subject ?? "",
+                addr(env?.from), addr(env?.to), new Date(env?.date ?? Date.now()).toISOString(),
+                null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0
+              );
+              maxUid = Math.max(maxUid, msg.uid);
+              arrived.push({ uid: msg.uid, from: addr(env?.from), to: addr(env?.to), subject: env?.subject ?? "", date: new Date(env?.date ?? Date.now()).toISOString() });
+            }
+          }
+          // New mail in the inbox (not the first download): rules, then notifications.
+          if (isInbox && folder.last_uid > 0 && arrived.length) {
+            const moved = await applyRules(db, client, acc.id, folder.id, arrived);
+            onNewMail?.(acc.id, arrived.filter((m) => !moved.has(m.uid)));
+          }
+          // Drop messages deleted on the server (e.g. by someone using webmail).
+          if (folder.last_uid > 0) {
+            const all = new Set((await client.search({ all: true }, { uid: true })) || []);
+            const local = db.prepare("SELECT id, uid FROM messages WHERE folder_id = ?").all(folder.id) as { id: number; uid: number }[];
+            const del = db.prepare("DELETE FROM messages WHERE id = ?");
+            db.transaction(() => local.filter((m) => !all.has(m.uid)).forEach((m) => del.run(m.id)))();
+          }
+          db.prepare("UPDATE folders SET uid_validity = ?, last_uid = ? WHERE id = ?").run(validity, maxUid, folder.id);
+        } finally {
+          lock.release();
         }
-        // New mail in the inbox (not the first download): rules, then notifications.
-        if (isInbox && folder.last_uid > 0 && arrived.length) {
-          const moved = await applyRules(db, client, acc.id, folder.id, arrived);
-          onNewMail?.(acc.id, arrived.filter((m) => !moved.has(m.uid)));
-        }
-        // Drop messages deleted on the server (e.g. by someone using webmail).
-        if (folder.last_uid > 0) {
-          const all = new Set((await client.search({ all: true }, { uid: true })) || []);
-          const local = db.prepare("SELECT id, uid FROM messages WHERE folder_id = ?").all(folder.id) as { id: number; uid: number }[];
-          const del = db.prepare("DELETE FROM messages WHERE id = ?");
-          db.transaction(() => local.filter((m) => !all.has(m.uid)).forEach((m) => del.run(m.id)))();
-        }
-        db.prepare("UPDATE folders SET uid_validity = ?, last_uid = ? WHERE id = ?").run(validity, maxUid, folder.id);
-      } finally {
-        lock.release();
+      } catch (e) {
+        if (isInbox) throw e;
+        failed.push(`${box.path}: ${(e as Error & { responseText?: string }).responseText ?? (e as Error).message}`);
+        console.error(`[sync] ${acc.email} folder ${box.path}:`, e);
       }
     }
     applyCutoffsToNewMail(db, acc.id);
-    db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = NULL WHERE id = ?").run(acc.id);
+    db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = ? WHERE id = ?")
+      .run(failed.length ? `Unele dosare nu s-au putut citi: ${failed.join("; ").slice(0, 500)}` : null, acc.id);
   } catch (e) {
-    db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run(String(e), acc.id);
+    console.error(`[sync] ${acc.email}:`, e);
+    const ex = e as Error & { responseText?: string; executedCommand?: string };
+    db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run([String(e), ex.responseText, ex.executedCommand?.slice(0, 120)].filter(Boolean).join(" · "), acc.id);
     throw e;
   } finally {
     await client.logout().catch(() => {});
