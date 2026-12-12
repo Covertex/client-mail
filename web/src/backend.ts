@@ -6,4 +6,4 @@ const b = DEMO ? demo : real;
 export const api = b.api as typeof real.api;
 export const session = b.session as typeof real.session;
 export const flushOutbox = b.flushOutbox;
-export type { Account, Folder, MessageRow, MessageFull, AdminAccount, AdminUser, AccountInput, UserInput } from "./api";
+export type { Account, Folder, MessageRow, MessageFull, AdminAccount, AdminUser, AccountInput, UserInput, Signature } from "./api";

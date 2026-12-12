@@ -8,7 +8,8 @@ export interface MessageRow { id: number; subject: string; from_addr: string; to
 export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null } | null; readBy: { display_name: string; read_at: string }[] }
 
 export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_error: string | null }
-export interface AdminUser { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[] }
+export interface Signature { name: string; title: string; company: string; phone: string; address: string; website: string; logo: string }
+export interface AdminUser { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null }
 export type AccountInput = Omit<AdminAccount, "id" | "last_sync_at" | "last_error"> & { password?: string };
 export type UserInput = Omit<AdminUser, "id"> & { password?: string };
 
@@ -53,7 +54,7 @@ export const api = {
   messages: (folderId: number) => cached<MessageRow[]>(`folder:${folderId}`, `/api/folders/${folderId}/messages?limit=200`),
   message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
-  me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean }>("/api/me"),
+  me: () => call<{ name: string; isAdmin: boolean; aiEnabled: boolean; signature: Signature | null }>("/api/me"),
   // Returns a draft for the compose window. Never sends.
   draft: (d: { accountId: number; messageId?: number; notes: string }) =>
     call<{ text: string }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
@@ -68,7 +69,7 @@ export const api = {
       call(id ? `/api/admin/users/${id}` : "/api/admin/users", { method: id ? "PUT" : "POST", body: JSON.stringify(u) }),
     deleteUser: (id: number) => call(`/api/admin/users/${id}`, { method: "DELETE" }),
   },
-  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; inReplyTo?: string }) => queued("/api/send", mail),
+  send: (mail: { accountId: number; to: string; cc?: string; subject: string; text: string; inReplyTo?: string; withSignature?: boolean }) => queued("/api/send", mail),
 };
 
 // Writes made offline wait in an outbox on the device and go out when the connection returns.

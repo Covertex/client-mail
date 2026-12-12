@@ -86,5 +86,8 @@ export function openDb(file: string): DB {
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   db.exec(SCHEMA);
+  // Per-user email signature (added after the first release).
+  const cols = new Set((db.prepare("PRAGMA table_info(users)").all() as { name: string }[]).map((c) => c.name));
+  if (!cols.has("signature")) db.exec("ALTER TABLE users ADD COLUMN signature TEXT");
   return db;
 }

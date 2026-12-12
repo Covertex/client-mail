@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { SignatureFields, emptySignature } from "./Signature";
 import { api, type AccountInput, type AdminAccount, type AdminUser, type UserInput } from "./backend";
 
 // Presets so the admin only types the address and password.
@@ -54,13 +55,13 @@ function AccountForm({ initial, onSave, onCancel }: { initial?: AdminAccount; on
 }
 
 function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser; accounts: AdminAccount[]; onSave: (u: UserInput) => Promise<void>; onCancel: () => void }) {
-  const [u, setU] = useState<UserInput>(initial ?? { username: "", display_name: "", password: "", is_admin: false, accountIds: [] });
+  const [u, setU] = useState<UserInput>(initial ?? { username: "", display_name: "", password: "", is_admin: false, accountIds: [], signature: null });
   const [err, setErr] = useState("");
   const toggle = (id: number) => setU({ ...u, accountIds: u.accountIds.includes(id) ? u.accountIds.filter((x) => x !== id) : [...u.accountIds, id] });
   return (
     <form className="card form" onSubmit={async (e) => {
       e.preventDefault();
-      try { await onSave(u); } catch (x) { setErr((x as Error).message); }
+      try { await onSave({ ...u, signature: u.signature ?? { ...emptySignature, name: u.display_name } }); } catch (x) { setErr((x as Error).message); }
     }}>
       <label>Nume <input required value={u.display_name} onChange={(e) => setU({ ...u, display_name: e.target.value })} /></label>
       <label>Utilizator <input required value={u.username} onChange={(e) => setU({ ...u, username: e.target.value })} autoComplete="off" /></label>
@@ -75,6 +76,7 @@ function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser
           {!accounts.length && <p className="muted">Adăugați întâi conturile de mail.</p>}
         </fieldset>
       )}
+      <SignatureFields value={u.signature ?? { ...emptySignature, name: u.display_name }} onChange={(signature) => setU({ ...u, signature })} />
       {err && <p className="error">{err}</p>}
       <div className="row-btns"><button type="button" onClick={onCancel}>Renunță</button><button className="primary">Salvează</button></div>
     </form>
@@ -162,7 +164,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
           <tbody>
             {data.users.map((u) => (
               <tr key={u.id}>
-                <td>{u.display_name}</td><td>{u.username}</td>
+                <td>{u.display_name}{u.signature?.logo && <img className="mini-logo" src={u.signature.logo} alt="" />}</td><td>{u.username}</td>
                 <td>{u.is_admin ? <b>Toate (administrator)</b> : u.accountIds.map(accName).filter(Boolean).join(", ") || <span className="muted">niciun cont</span>}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditUser(u)}>Modifică</button>

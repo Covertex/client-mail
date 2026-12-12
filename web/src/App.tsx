@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import DOMPurify from "dompurify";
 import Admin from "./Admin";
-import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow } from "./backend";
+import { SignaturePreview } from "./Signature";
+import { api, DEMO, flushOutbox, session, type Account, type MessageFull, type MessageRow, type Signature } from "./backend";
 
 const FOLDER_LABELS: Record<string, string> = {
   "\\Inbox": "Inbox", "\\Sent": "Trimise", "\\Drafts": "Ciorne", "\\Junk": "Spam", "\\Trash": "Coș de gunoi",
@@ -60,8 +61,9 @@ function Assistant({ draft, onText }: { draft: Draft; onText: (t: string) => voi
   );
 }
 
-function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; onClose: (sent: string | null) => void }) {
+function Compose({ accounts, draft, aiEnabled, signature, onClose }: { accounts: Account[]; draft: Draft; aiEnabled: boolean; signature: Signature | null; onClose: (sent: string | null) => void }) {
   const [d, setD] = useState(draft); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
+  const [withSig, setWithSig] = useState(!!signature);
   const upd = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
     setD({ ...d, [k]: k === "accountId" ? Number(e.target.value) : e.target.value });
   return (
@@ -74,12 +76,18 @@ function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[];
         <label>Subiect <input value={d.subject} onChange={upd("subject")} /></label>
         {aiEnabled && <Assistant draft={d} onText={(t) => setD((cur) => ({ ...cur, text: t + (cur.quote ?? "") }))} />}
         <textarea value={d.text} onChange={upd("text")} rows={14} />
+        {signature && (
+          <div className="sig-box">
+            <label className="check"><input type="checkbox" checked={withSig} onChange={(e) => setWithSig(e.target.checked)} /> Adaugă semnătura</label>
+            {withSig && <SignaturePreview sig={signature} />}
+          </div>
+        )}
         {err && <p className="error">{err}</p>}
         <div className="compose-actions">
           <button disabled={busy || !d.to} onClick={async () => {
             setBusy(true);
             try {
-              const r = await api.send({ accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject, text: d.text, inReplyTo: d.inReplyTo });
+              const r = await api.send({ accountId: d.accountId, to: d.to, cc: d.cc || undefined, subject: d.subject, text: d.text, inReplyTo: d.inReplyTo, withSignature: withSig });
               onClose(r.queued ? "Ești offline. Mesajul pleacă automat când revine internetul." : "Mesaj trimis.");
             } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
           }}>Trimite</button>
@@ -102,6 +110,7 @@ export default function App() {
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiEnabled, setAiEnabled] = useState(false);
+  const [signature, setSignature] = useState<Signature | null>(null);
 
   const loadAccounts = useCallback(async () => {
     const r = await api.accounts(); setAccounts(r.data); setOffline(r.offline);
@@ -113,7 +122,7 @@ export default function App() {
   }, [folderId]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
-  useEffect(() => { if (logged) void api.me().then((m) => setAiEnabled(m.aiEnabled)).catch(() => {}); }, [logged, adminOpen]);
+  useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); setSignature(m.signature); }).catch(() => {}); }, [logged, adminOpen]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
@@ -228,7 +237,7 @@ export default function App() {
       </article>
 
       </>}
-      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
+      {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} signature={signature} onClose={(msg) => { setDraft(null); if (msg) setToast(msg); }} />}
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

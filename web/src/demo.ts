@@ -1,12 +1,15 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
-import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, UserInput } from "./api";
+import type { Account, AccountInput, AdminAccount, AdminUser, MessageFull, MessageRow, Signature, UserInput } from "./api";
 
-type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[] };
+type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null };
+const LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#0f6cbd"/><text x="60" y="26" font-family="Arial" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">COVERTEX</text></svg>');
+const sig = (name: string, title: string, phone: string): Signature =>
+  ({ name, title, company: "Covertex SRL (exemplu)", phone, address: "Strada Exemplu 1, Timișoara", website: "covertex.example", logo: LOGO });
 let users: DemoUser[] = [
-  { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [] },
-  { id: 2, username: "ana", display_name: "Ana", is_admin: false, accountIds: [1, 2] },
-  { id: 3, username: "george", display_name: "George", is_admin: false, accountIds: [2, 3] },
+  { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [], signature: sig("Marius", "Director", "0700 000 001") },
+  { id: 2, username: "ana", display_name: "Ana", is_admin: false, accountIds: [1, 2], signature: sig("Ana", "Vânzări", "0700 000 002") },
+  { id: 3, username: "george", display_name: "George", is_admin: false, accountIds: [2, 3], signature: null },
 ];
 let current: string | null = null;
 const me = () => users.find((u) => u.username === current);
@@ -95,7 +98,7 @@ export const api = {
   },
 };
 let demoAiKey: string | null = "demo";
-(api as any).me = () => delay({ name: me()?.display_name ?? "", isAdmin: !!me()?.is_admin, aiEnabled: !!demoAiKey });
+(api as any).me = () => delay({ name: me()?.display_name ?? "", isAdmin: !!me()?.is_admin, aiEnabled: !!demoAiKey, signature: me()?.signature ?? null });
 // Simulated assistant for the demo: the real app asks Claude on the server.
 (api as any).draft = async (d: { accountId: number; messageId?: number; notes: string }) => {
   const m = msgs.find((x) => x.id === d.messageId);
@@ -112,8 +115,7 @@ let demoAiKey: string | null = "demo";
     "Rămânem la dispoziție pentru orice informații suplimentare.",
     "",
     "Cu stimă,",
-    me()?.display_name ?? "",
-    acc?.name ?? "",
+    ...(me()?.signature ? [] : [me()?.display_name ?? "", acc?.name ?? ""]),
   ].join("\n");
   await new Promise((r) => setTimeout(r, 900));
   return { text };
@@ -123,7 +125,7 @@ let demoAiKey: string | null = "demo";
   setAiKey: async (k: string | null) => { demoAiKey = k; return delay({}); },
   overview: () => delay({
     accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null })),
-    users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds] })),
+    users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds], signature: u.signature ? { ...u.signature } : null })),
   }),
   async saveAccount(a: AccountInput, id?: number) {
     if (id) { accounts = accounts.map((x) => (x.id === id ? { ...x, name: a.name, email: a.email } : x)); return delay({}); }
@@ -144,7 +146,7 @@ let demoAiKey: string | null = "demo";
     if (users.some((x) => x.username === username && x.id !== id)) throw new Error("Utilizatorul există deja");
     if (id === me()?.id && !u.is_admin) throw new Error("Nu vă puteți scoate singur drepturile de administrator");
     if (id) users = users.map((x) => (x.id === id ? { ...x, ...u, username } : x));
-    else users.push({ id: Math.max(...users.map((x) => x.id)) + 1, username, display_name: u.display_name, is_admin: u.is_admin, accountIds: u.accountIds });
+    else users.push({ id: Math.max(...users.map((x) => x.id)) + 1, username, display_name: u.display_name, is_admin: u.is_admin, accountIds: u.accountIds, signature: u.signature ?? null });
     return delay({});
   },
   async deleteUser(id: number) {

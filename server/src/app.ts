@@ -9,6 +9,7 @@ import { loadBody, syncAccount, type AccountRow } from "./sync.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
+import { buildBody, parseSignature, signatureSchema } from "./signature.js";
 import { draftReply, getApiKey, setApiKey, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
@@ -57,7 +58,10 @@ export function buildApp(db: DB, opts: Opts) {
       if (!db.prepare("SELECT 1 FROM users WHERE id = ?").get(req.user.id)) throw Object.assign(new Error("Cont șters"), { statusCode: 401 });
     });
 
-    priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id), aiEnabled: !!getApiKey(db) }));
+    const userSignature = (id: number) =>
+      parseSignature((db.prepare("SELECT signature FROM users WHERE id = ?").get(id) as { signature: string | null }).signature);
+
+    priv.get("/api/me", async (req) => ({ name: req.user.name, isAdmin: isAdmin(db, req.user.id), aiEnabled: !!getApiKey(db), signature: userSignature(req.user.id) }));
 
     // AI draft: returns text for the compose window. It never sends mail.
     priv.post("/api/draft", async (req, reply) => {
@@ -120,10 +124,11 @@ export function buildApp(db: DB, opts: Opts) {
 
     priv.post("/api/send", async (req, reply) => {
       const m = z
-        .object({ accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(), html: z.string().optional(), text: z.string().optional(), inReplyTo: z.string().optional() })
+        .object({ accountId: z.number(), to: z.string().min(3), cc: z.string().optional(), subject: z.string(), text: z.string().default(""), inReplyTo: z.string().optional(), withSignature: z.boolean().default(true) })
         .parse(req.body);
       if (!allowedAccounts(db, req.user.id).has(m.accountId)) return forbidden(reply);
-      const info = await send(db, m.accountId, m);
+      const body = buildBody(m.text, m.withSignature ? userSignature(req.user.id) : null);
+      const info = await send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
       return { ok: true, messageId: info.messageId };
     });
 
@@ -145,9 +150,10 @@ export function buildApp(db: DB, opts: Opts) {
 
       adm.get("/api/admin/overview", async () => ({
         accounts: db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_error FROM accounts ORDER BY name").all(),
-        users: (db.prepare("SELECT id, username, display_name, is_admin FROM users ORDER BY display_name").all() as any[]).map((u) => ({
+        users: (db.prepare("SELECT id, username, display_name, is_admin, signature FROM users ORDER BY display_name").all() as any[]).map((u) => ({
           ...u,
           is_admin: !!u.is_admin,
+          signature: parseSignature(u.signature),
           accountIds: (db.prepare("SELECT account_id FROM user_accounts WHERE user_id = ?").all(u.id) as { account_id: number }[]).map((r) => r.account_id),
         })),
       }));
@@ -194,6 +200,7 @@ export function buildApp(db: DB, opts: Opts) {
         password: z.string().optional(),
         is_admin: z.boolean().default(false),
         accountIds: z.array(z.number()).default([]),
+        signature: signatureSchema.nullable().optional(),
       });
       const setAccess = (userId: number, ids: number[]) => {
         db.prepare("DELETE FROM user_accounts WHERE user_id = ?").run(userId);
@@ -205,8 +212,8 @@ export function buildApp(db: DB, opts: Opts) {
         const u = userBody.extend({ password: z.string().min(6) }).parse(req.body);
         if (db.prepare("SELECT 1 FROM users WHERE username = ?").get(u.username)) return reply.code(409).send({ error: "Utilizatorul există deja" });
         const id = db.transaction(() => {
-          const r = db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES (?, ?, ?, ?)")
-            .run(u.username, u.display_name, bcrypt.hashSync(u.password, 10), u.is_admin ? 1 : 0);
+          const r = db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin, signature) VALUES (?, ?, ?, ?, ?)")
+            .run(u.username, u.display_name, bcrypt.hashSync(u.password, 10), u.is_admin ? 1 : 0, u.signature ? JSON.stringify(u.signature) : null);
           setAccess(Number(r.lastInsertRowid), u.accountIds);
           return Number(r.lastInsertRowid);
         })();
@@ -220,6 +227,7 @@ export function buildApp(db: DB, opts: Opts) {
         db.transaction(() => {
           db.prepare("UPDATE users SET username = ?, display_name = ?, is_admin = ? WHERE id = ?").run(u.username, u.display_name, u.is_admin ? 1 : 0, id);
           if (u.password) db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(bcrypt.hashSync(u.password, 10), id);
+          if (u.signature !== undefined) db.prepare("UPDATE users SET signature = ? WHERE id = ?").run(u.signature ? JSON.stringify(u.signature) : null, id);
           setAccess(id, u.accountIds);
         })();
         return { ok: true };
