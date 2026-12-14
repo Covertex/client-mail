@@ -348,6 +348,7 @@ export default function App() {
   const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }>(null);
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [syncing, setSyncing] = useState(false);
+  const [syncPct, setSyncPct] = useState<{ percent: number; account: string | null } | null>(null);
   const sendReceiveRef = useRef<() => Promise<void>>(async () => {});
   const printRef = useRef<(() => void) | null>(null);
   useEffect(() => {
@@ -468,6 +469,11 @@ export default function App() {
   const sendReceive = async () => {
     if (syncing) return;
     setSyncing(true);
+    setSyncPct({ percent: 0, account: null });
+    // Percent on the button while the mailboxes are checked (as in Outlook).
+    const poll = setInterval(() => {
+      api.syncProgress().then((p) => { if (p.running) setSyncPct({ percent: p.percent, account: p.account }); }).catch(() => {});
+    }, 1000);
     try {
       await flushOutbox();
       const r = await api.syncNow();
@@ -476,7 +482,7 @@ export default function App() {
       setToast(r.errors.length ? `Verificat. Probleme la: ${r.errors.map((e) => e.name).join(", ")}`
         : r.finished ? "Toate conturile au fost verificate." : "Unele conturi răspund greu; verificarea continuă în fundal.");
     } catch (e) { setToast((e as Error).message); }
-    finally { setSyncing(false); }
+    finally { clearInterval(poll); setSyncing(false); setSyncPct(null); }
   };
   sendReceiveRef.current = sendReceive;
   printRef.current = open && !open.loading && !draft ? () => printMessage(open, session.name) : null;
@@ -714,8 +720,10 @@ export default function App() {
             </div>
           )}
         </span>
-        <button className="ghost sendrecv" disabled={syncing} title="Trimite mesajele care așteaptă și verifică acum toate conturile (F9)" onClick={() => void sendReceive()}>
-          {syncing ? "⟳ Se verifică…" : "⟳ Trimite/Primește"}</button>
+        <button className="ghost sendrecv" disabled={syncing}
+          title={syncing && syncPct?.account ? `Se verifică: ${syncPct.account}` : "Trimite mesajele care așteaptă și verifică acum toate conturile (F9)"}
+          style={syncing ? { ["--pct" as string]: `${syncPct?.percent ?? 0}%` } : undefined} onClick={() => void sendReceive()}>
+          {syncing ? `⟳ Se verifică… ${syncPct?.percent ?? 0}%` : "⟳ Trimite/Primește"}</button>
         {offline && <span className="offline">Offline</span>}
         {push !== "unsupported" && (
           <button className="ghost bell" title={push === "on" ? "Notificări pornite pe acest dispozitiv (clic pentru oprire)" : push === "blocked" ? "Notificările sunt blocate în setările browserului" : "Pornește notificările pentru mailuri noi"}

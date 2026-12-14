@@ -8,6 +8,7 @@ import { readStored, saveAttachments, storeFull, sweepAttachments } from "./atta
 
 export interface AccountRow {
   id: number;
+  name: string;
   email: string;
   imap_host: string;
   imap_port: number;
@@ -95,20 +96,27 @@ async function applyRules(db: DB, client: ImapFlow, accountId: number, folderId:
 }
 
 // inboxOnly: the quick pass that only checks the Inbox for new mail (between full syncs).
-export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: boolean } = {}) {
+// onProgress(done, total) reports folders checked so far, for the "Trimite/Primește" percent.
+export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: boolean; onProgress?: (done: number, total: number) => void } = {}) {
   const client = imapClient(acc);
   try {
     await client.connect();
     const boxes = await client.list();
     const failed: string[] = [];
-    for (const box of boxes) {
+    // Standard folders plus the user's own folders (Gmail labels included);
+    // skip Gmail's "All mail"/"Important"/"Starred" and non-selectable parents.
+    const wanted = boxes.filter((box) => {
       const isInbox = box.path.toUpperCase() === "INBOX";
-      if (opts.inboxOnly && !isInbox) continue;
+      if (opts.inboxOnly && !isInbox) return false;
       const special = isInbox ? "\\Inbox" : box.specialUse;
-      // Standard folders plus the user's own folders (Gmail labels included);
-      // skip Gmail's "All mail"/"Important"/"Starred" and non-selectable parents.
       const own = !special && !box.flags?.has("\\Noselect") && !box.flags?.has("\\NonExistent");
-      if (!own && (!special || !WANTED.has(special))) continue;
+      return own || (!!special && WANTED.has(special));
+    });
+    let checked = 0;
+    for (const box of wanted) {
+      opts.onProgress?.(checked++, wanted.length);
+      const isInbox = box.path.toUpperCase() === "INBOX";
+      const special = isInbox ? "\\Inbox" : box.specialUse;
       // Gmail can show labels whose names start with a backslash (e.g. "\\rootfs",
       // left by old imports) but refuses to open them: skip them quietly.
       if (box.path.includes("\\")) { db.prepare("DELETE FROM folders WHERE account_id = ? AND path = ?").run(acc.id, box.path); continue; }
@@ -183,6 +191,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
         console.error(`[sync] ${acc.email} folder ${box.path}:`, e);
       }
     }
+    opts.onProgress?.(wanted.length, wanted.length);
     applyCutoffsToNewMail(db, acc.id);
     if (opts.inboxOnly) return; // keep the full sync's error list
     db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = ? WHERE id = ?")
@@ -294,12 +303,22 @@ export async function loadAttachments(db: DB, messageId: number, indexes?: numbe
 // so two passes never work on the same folder at the same time.
 let queue: Promise<unknown> = Promise.resolve();
 let pending = 0;
-export function runSync(db: DB, opts: { full: boolean; accountIds?: number[] }) {
+export type SyncProgress = { percent: number; account: string | null };
+export function runSync(db: DB, opts: { full: boolean; accountIds?: number[]; onProgress?: (p: SyncProgress) => void }) {
   pending++;
   const run = queue.then(async () => {
     const accounts = (db.prepare("SELECT * FROM accounts").all() as AccountRow[]).filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
-    for (const acc of accounts)
-      await syncAccount(db, acc, { inboxOnly: !opts.full }).catch((e) => console.error(`[sync] ${acc.email}: ${describeError(e)}`));
+    // Each mailbox counts the same; inside it, the share of its folders already checked.
+    const report = (i: number, part: number) => opts.onProgress?.({
+      percent: accounts.length ? Math.min(99, Math.floor(((i + part) / accounts.length) * 100)) : 99,
+      account: accounts[i]?.name ?? null,
+    });
+    for (const [i, acc] of accounts.entries()) {
+      report(i, 0);
+      await syncAccount(db, acc, { inboxOnly: !opts.full, onProgress: (done, total) => report(i, total ? done / total : 1) })
+        .catch((e) => console.error(`[sync] ${acc.email}: ${describeError(e)}`));
+    }
+    report(accounts.length, 0);
     try { indexPending(db); } catch (e) { console.error("[search] index:", e); }
   }).finally(() => { pending--; });
   queue = run.catch(() => {});

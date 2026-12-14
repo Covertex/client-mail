@@ -65,6 +65,8 @@ export const api = {
     cached<MessageRow[]>(`folder:${folderId}${unread ? ":u" : ""}${withSent ? ":s" : ""}`, `/api/folders/${folderId}/messages?limit=200${unread ? "&unread=1" : ""}${withSent ? "&sent=1" : ""}`),
   // "Trimite/Primește": send what is due and check every mailbox now.
   syncNow: () => call<{ sent: number; finished: boolean; errors: { name: string; last_error: string }[] }>("/api/sync", { method: "POST", body: "{}" }),
+  // How far that check has got (percent, mailbox being checked), asked every second meanwhile.
+  syncProgress: () => call<{ running: boolean; percent: number; account: string | null }>("/api/sync/progress"),
   moreMessages: (folderId: number, before: string, unread = false) =>
     call<MessageRow[]>(`/api/folders/${folderId}/messages?limit=200&before=${encodeURIComponent(before)}${unread ? "&unread=1" : ""}`),
   readAll: (folderId: number) => call<{ marked: number }>(`/api/folders/${folderId}/read-all`, { method: "POST", body: "{}" }),

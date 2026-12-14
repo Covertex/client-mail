@@ -48,6 +48,8 @@ describe("Trimite/Primește", () => {
     const ana = await login("ana");
     const r = (await app.inject({ method: "POST", url: "/api/sync", headers: h(ana), payload: {} })).json();
     expect(r.finished).toBe(true);
-    expect(runSync).toHaveBeenCalledWith(db, { full: true, accountIds: [1] });
+    expect(runSync).toHaveBeenCalledWith(db, expect.objectContaining({ full: true, accountIds: [1] }));
+    const p = (await app.inject({ url: "/api/sync/progress", headers: h(ana) })).json();
+    expect(p).toMatchObject({ running: false, percent: 100 });
   });
 });
