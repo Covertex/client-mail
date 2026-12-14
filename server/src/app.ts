@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { createFolder, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow } from "./sync.js";
+import { createFolder, describeError, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -55,7 +55,7 @@ export function buildApp(db: DB, opts: Opts) {
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof ZodError) return reply.code(400).send({ error: "Date invalide" });
     const code = (err as { statusCode?: number }).statusCode ?? 500;
-    reply.code(code).send({ error: (err as Error).message });
+    reply.code(code).send({ error: code >= 500 ? describeError(err) : (err as Error).message });
   });
 
   // Company logo for the login page and the top bar: the logo of the first mail account

@@ -28,8 +28,41 @@ export function imapClient(acc: AccountRow) {
     port: acc.imap_port,
     secure: true,
     auth: { user: acc.username, pass: decrypt(acc.password_enc) },
+    // Node tries each address of the server (IPv6 and IPv4) but gives up on one after
+    // only 250 ms by default; a slow mail server then fails with an empty "AggregateError".
+    tls: { autoSelectFamilyAttemptTimeout: 5000 } as Record<string, unknown>,
     logger: false,
   });
+}
+
+const HINTS: Record<string, string> = {
+  ECONNREFUSED: "serverul refuză conexiunea (port greșit sau IP-ul serverului nostru blocat de firewall-ul lor)",
+  ETIMEDOUT: "serverul nu răspunde (IP-ul serverului nostru poate fi blocat de firewall-ul lor)",
+  ENETUNREACH: "rețea indisponibilă",
+  EHOSTUNREACH: "serverul nu poate fi atins",
+  ENOTFOUND: "numele serverului IMAP nu există (verifică „Server IMAP”)",
+  EAI_AGAIN: "numele serverului nu a putut fi căutat în DNS (încercăm din nou)",
+  ECONNRESET: "serverul a închis conexiunea",
+  CONNECT_TIMEOUT: "serverul nu răspunde",
+  GREETING_TIMEOUT: "serverul nu a trimis salutul IMAP",
+};
+
+// A readable reason, in Romanian, instead of "AggregateError" (all addresses failed)
+// or a bare "Command failed".
+export function describeError(e: unknown): string {
+  const ex = e as Error & { code?: string; address?: string; port?: number; errors?: unknown[];
+    responseText?: string; executedCommand?: string; authenticationFailed?: boolean };
+  if (ex?.authenticationFailed) return `Autentificare eșuată: utilizator sau parolă greșită${ex.responseText ? ` (${ex.responseText})` : ""}`;
+  const parts = Array.isArray(ex?.errors) && ex.errors.length ? ex.errors as typeof ex[] : [ex];
+  const lines = parts.map((p) => {
+    const where = p?.address ? `${p.address}${p.port ? `:${p.port}` : ""}` : "";
+    const hint = p?.code && HINTS[p.code];
+    return [p?.code, where, hint].filter(Boolean).join(" ") || (p?.message || String(p));
+  });
+  const head = parts.length > 1 || ex?.code && HINTS[ex.code] ? "Nu mă pot conecta la serverul de mail: " : "";
+  const msg = head + [...new Set(lines)].join("; ");
+  return [msg, ex?.responseText && !msg.includes(ex.responseText) ? ex.responseText : "", ex?.executedCommand?.slice(0, 120)]
+    .filter(Boolean).join(" · ");
 }
 
 function addr(list?: { name?: string; address?: string }[]) {
@@ -146,7 +179,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
         }
       } catch (e) {
         if (isInbox) throw e;
-        failed.push(`${box.path}: ${(e as Error & { responseText?: string }).responseText ?? (e as Error).message}`);
+        failed.push(`${box.path}: ${(e as Error & { responseText?: string }).responseText ?? describeError(e)}`);
         console.error(`[sync] ${acc.email} folder ${box.path}:`, e);
       }
     }
@@ -156,8 +189,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
       .run(failed.length ? `Unele dosare nu s-au putut citi: ${failed.join("; ").slice(0, 500)}` : null, acc.id);
   } catch (e) {
     console.error(`[sync] ${acc.email}:`, e);
-    const ex = e as Error & { responseText?: string; executedCommand?: string };
-    db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run([String(e), ex.responseText, ex.executedCommand?.slice(0, 120)].filter(Boolean).join(" · "), acc.id);
+    db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run(describeError(e).slice(0, 600), acc.id);
     throw e;
   } finally {
     await client.logout().catch(() => {});
@@ -267,7 +299,7 @@ export function runSync(db: DB, opts: { full: boolean; accountIds?: number[] }) 
   const run = queue.then(async () => {
     const accounts = (db.prepare("SELECT * FROM accounts").all() as AccountRow[]).filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
     for (const acc of accounts)
-      await syncAccount(db, acc, { inboxOnly: !opts.full }).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
+      await syncAccount(db, acc, { inboxOnly: !opts.full }).catch((e) => console.error(`[sync] ${acc.email}: ${describeError(e)}`));
     try { indexPending(db); } catch (e) { console.error("[search] index:", e); }
   }).finally(() => { pending--; });
   queue = run.catch(() => {});
