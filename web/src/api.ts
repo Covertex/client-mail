@@ -31,7 +31,9 @@ export const session = {
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + path, {
     ...init,
-    headers: { "content-type": "application/json", ...(session.token ? { authorization: `Bearer ${session.token}` } : {}), ...init?.headers },
+    // The JSON content-type goes only with a body: the server refuses an empty body sent
+    // as JSON (that made "Șterge" on mail accounts and users fail silently).
+    headers: { ...(init?.body != null ? { "content-type": "application/json" } : {}), ...(session.token ? { authorization: `Bearer ${session.token}` } : {}), ...init?.headers },
   });
   if (res.status === 401) { session.clear(); location.reload(); }
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? res.statusText);
