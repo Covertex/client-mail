@@ -3,6 +3,7 @@ import { simpleParser } from "mailparser";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
 import { applyCutoffsToNewMail } from "./readstate.js";
+import { readStored, saveAttachments, storeFull, sweepAttachments } from "./attachstore.js";
 
 export interface AccountRow {
   id: number;
@@ -213,19 +214,25 @@ function storeParsed(db: DB, messageId: number, parsed: Awaited<ReturnType<typeo
   const text = parsed.text ?? (html ? "" : null);
   const attachments = infoOf(parsed);
   const snippet = (text ?? "").replace(/\s+/g, " ").slice(0, 200);
-  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ? WHERE id = ?")
-    .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, messageId);
+  // Attachment files are saved next to the database, so opening them later is instant.
+  const saved = attachments.length ? saveAttachments(db, messageId, realAttachments(parsed).map(({ a, i }) => ({ index: i, content: a.content }))) : true;
+  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ?, att_cached = ? WHERE id = ?")
+    .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, saved && attachments.length ? 1 : 0, messageId);
   return { html, text, attachments };
 }
 
-// Downloads the bodies of the newest mails during sync, so opening a mail is instant
-// instead of waiting for the mail server. A few per folder each round.
+// Downloads the newest mails whole during sync (text and attachments), so opening a
+// mail or an attachment is instant instead of waiting for the mail server.
+// A few per folder each round; older mails are fetched when first opened.
 const PREFETCH = Number(process.env.PREFETCH_PER_FOLDER ?? 40);
+const PREFETCH_DAYS = Number(process.env.PREFETCH_DAYS ?? INITIAL_DAYS);
 async function prefetchBodies(db: DB, client: ImapFlow, folderId: number) {
-  const since = new Date(Date.now() - 45 * 86400_000).toISOString();
+  const since = new Date(Date.now() - PREFETCH_DAYS * 86400_000).toISOString();
   const missing = db.prepare(
-    "SELECT id, uid FROM messages WHERE folder_id = ? AND body_html IS NULL AND body_text IS NULL AND date >= ? ORDER BY date DESC LIMIT ?"
-  ).all(folderId, since, PREFETCH) as { id: number; uid: number }[];
+    `SELECT id, uid FROM messages WHERE folder_id = ? AND date >= ?
+       AND ((body_html IS NULL AND body_text IS NULL) OR (? = 0 AND has_attachments = 1 AND att_cached = 0 AND (attachments IS NULL OR attachments != '[]')))
+     ORDER BY date DESC LIMIT ?`
+  ).all(folderId, since, storeFull() ? 1 : 0, PREFETCH) as { id: number; uid: number }[];
   if (!missing.length) return;
   const byUid = new Map(missing.map((m) => [m.uid, m.id]));
   for await (const msg of client.fetch(missing.map((m) => m.uid).join(","), { uid: true, source: true }, { uid: true })) {
@@ -235,10 +242,14 @@ async function prefetchBodies(db: DB, client: ImapFlow, folderId: number) {
   }
 }
 
-// Attachment files, fetched from the mail server when needed (download, forward).
+// Attachment files (open, download, forward): from this server when saved,
+// otherwise from the mail server, saving them for next time.
 export async function loadAttachments(db: DB, messageId: number, indexes?: number[]) {
+  const stored = readStored(db, messageId, indexes);
+  if (stored) return stored;
   const parsed = await fetchParsed(db, messageId);
   if (!parsed) return [];
+  storeParsed(db, messageId, parsed);
   return realAttachments(parsed)
     .filter(({ i }) => !indexes || indexes.includes(i))
     .map(({ a, i }) => ({ index: i, filename: a.filename || `atasament-${i + 1}`, contentType: a.contentType, content: a.content }));
@@ -261,6 +272,9 @@ export function startSyncLoop(db: DB, intervalMs = 60_000, inboxMs = 15_000) {
     running = false;
   };
   tick();
+  const sweep = () => { try { sweepAttachments(db); } catch (e) { console.error("[attachments] sweep:", e); } };
+  sweep();
+  setInterval(sweep, 60 * 60_000).unref();
   return setInterval(tick, Math.min(inboxMs, intervalMs));
 }
 
