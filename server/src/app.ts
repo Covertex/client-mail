@@ -31,6 +31,8 @@ interface Opts {
   draftReply?: typeof draftReply;
 }
 
+export const NOT_INTERESTED = "Nu mă interesează";
+
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
 
 export function buildApp(db: DB, opts: Opts) {
@@ -218,6 +220,35 @@ export function buildApp(db: DB, opts: Opts) {
       const ids = m.ids.filter((id) => messageAccount(db, id) === target);
       if (!ids.length) return reply.code(400).send({ error: "Mailurile se pot muta doar în dosare ale aceluiași cont" });
       return { moved: await move(db, ids, m.folderId) };
+    });
+    // "Nu mă interesează": read for me, moved (with the sender's other inbox mail) to the
+    // shared folder "Nu mă interesează", and a rule so the sender's future mail goes there
+    // too. The mail stays in the mailbox, so a colleague who cares can still find it.
+    // Any colleague with access may do it: the rule is narrow (one sender address, one
+    // fixed folder) and the admin sees and can delete it in Administrare > Reguli.
+    priv.post("/api/messages/:id/not-interested", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const acc = messageAccount(db, id);
+      if (acc === undefined) return reply.code(404).send({ error: "Mesajul nu există" });
+      if (!allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
+      const row = db.prepare("SELECT from_addr FROM messages WHERE id = ?").get(id) as { from_addr: string | null };
+      const from = (row.from_addr ?? "").match(/<([^>]+)>/)?.[1] ?? row.from_addr ?? "";
+      const sender = from.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+$/.test(sender)) return reply.code(400).send({ error: "Expeditorul nu are o adresă de mail validă" });
+
+      let folder = db.prepare("SELECT id, path, name FROM folders WHERE account_id = ? AND (name = ? COLLATE NOCASE OR path = ? COLLATE NOCASE) ORDER BY id LIMIT 1")
+        .get(acc, NOT_INTERESTED, NOT_INTERESTED) as { id: number; path: string; name: string } | undefined;
+      if (!folder) folder = await mkFolder(db, acc, NOT_INTERESTED);
+
+      markRead(db, req.user.id, [id]);
+      const ids = (db.prepare(`SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
+        WHERE f.account_id = ? AND f.special_use = '\\Inbox' AND lower(m.from_addr) LIKE ?`).all(acc, `%${sender}%`) as { id: number }[]).map((r) => r.id);
+      if (!ids.includes(id)) ids.push(id);
+      const moved = await move(db, ids, folder.id);
+
+      const exists = db.prepare("SELECT 1 FROM rules WHERE account_id = ? AND field = 'from' AND lower(contains) = ? AND folder_path = ?").get(acc, sender, folder.path);
+      if (!exists) db.prepare("INSERT INTO rules (account_id, field, contains, folder_path, created_by) VALUES (?, 'from', ?, ?, ?)").run(acc, sender, folder.path, req.user.id);
+      return { moved, ids, sender, folder: { id: folder.id, path: folder.path, name: folder.name }, ruleCreated: !exists };
     });
     priv.post("/api/accounts/:id/folders", async (req, reply) => {
       const { id } = z.object({ id: z.coerce.number() }).parse(req.params);

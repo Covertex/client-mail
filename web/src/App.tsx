@@ -473,6 +473,20 @@ export default function App() {
       void loadAccounts();
     } catch (e) { setToast((e as Error).message); }
   };
+  // "Nu mă interesează": read for me, moved to the shared folder of the same name together
+  // with the sender's other inbox mail, plus a rule for the sender's future mail.
+  const notInterested = async (m: { id: number }) => {
+    try {
+      const r = await api.notInterested(m.id);
+      setMessages((ms) => ms.filter((x) => !r.ids.includes(x.id)));
+      setResults((rs) => rs && rs.map((x) => r.ids.includes(x.id) ? { ...x, folder_id: r.folder.id, folder_name: r.folder.path, ...(x.id === m.id ? { is_read: 1 } : {}) } : x));
+      if (open && r.ids.includes(open.id)) setOpen(null);
+      setSelected((s) => { const n = new Set(s); r.ids.forEach((i) => n.delete(i)); return n; });
+      const others = r.moved - 1;
+      setToast(`Mutat în „${r.folder.name}”${others > 0 ? ` (plus ${others} ${others === 1 ? "mail mai vechi" : "mailuri mai vechi"} de la același expeditor)` : ""}. ${r.ruleCreated ? `Mailurile noi de la ${r.sender} vor merge automat acolo.` : `Regula pentru ${r.sender} exista deja.`} Colegii le găsesc în dosarul „${r.folder.name}”.`);
+      void loadAccounts();
+    } catch (e) { setToast((e as Error).message); }
+  };
   const rowOf = (id: number) => results?.find((x) => x.id === id) ?? messages.find((x) => x.id === id);
   // Groups a selection by account so "Mută" works in search results and views too.
   const moveGroups = (ids: number[]): MoveGroup[] => {
@@ -721,6 +735,7 @@ export default function App() {
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
             <span className="row-tools">
               <button className={`ghost ${m.flagged ? "flag" : ""}`} title={m.flagged ? "Scoate stegulețul" : "Pune steguleț"} onClick={(e) => { e.stopPropagation(); void mark([m.id], { flagged: !m.flagged }); }}>⚑</button>
+              <button className="ghost" title="Nu mă interesează: citit, mutat în dosarul „Nu mă interesează” și pe viitor mailurile de la acest expeditor merg tot acolo" onClick={(e) => { e.stopPropagation(); void notInterested(m); }}>🚫</button>
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
               <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "✉" : "✓"}</button>
             </span>
@@ -759,7 +774,8 @@ export default function App() {
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
               <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />
               <MoveMenu groups={accounts.filter((a) => a.folders.some((f) => f.id === open.folder_id)).map((a) => ({ account: a, ids: [open.id], current: open.folder_id }))} onMove={(ids, f) => void moveTo(ids, f)} />
-              <button className="right" onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
+              <button className="right" onClick={() => open && void notInterested(open)} title="Citit, mutat în dosarul „Nu mă interesează” (colegii îl pot vedea acolo); mailurile viitoare de la acest expeditor merg automat acolo">🚫 Nu mă interesează</button>
+              <button onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />
             {!!open.body?.attachments?.length && (

@@ -107,6 +107,7 @@ export const api = {
   saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
   hideFolder: (folderId: number, hidden: boolean) => call("/api/me/hidden-folders", { method: "PUT", body: JSON.stringify({ folderId, hidden }) }),
   move: (ids: number[], folderId: number) => call<{ moved: number }>("/api/messages/move", { method: "POST", body: JSON.stringify({ ids, folderId }) }),
+  notInterested: (id: number) => call<{ moved: number; ids: number[]; sender: string; folder: { id: number; path: string; name: string }; ruleCreated: boolean }>(`/api/messages/${id}/not-interested`, { method: "POST", body: "{}" }),
   createFolder: (accountId: number, name: string) => call<{ id: number; path: string; name: string }>(`/api/accounts/${accountId}/folders`, { method: "POST", body: JSON.stringify({ name }) }),
   templates: () => call<Template[]>("/api/templates"),
   saveTemplate: (name: string, html: string) => call<{ id: number }>("/api/templates", { method: "POST", body: JSON.stringify({ name, html }) }),
