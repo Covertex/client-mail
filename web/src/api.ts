@@ -85,6 +85,8 @@ export const api = {
   draft: (d: { accountId: number; messageId?: number; notes: string }) =>
     call<{ text: string; note?: string | null }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
   admin: {
+    brand: () => call<{ accountId: number | null; accounts: { id: number; name: string }[] }>("/api/admin/brand"),
+    setBrand: (accountId: number | null) => call("/api/admin/brand", { method: "PUT", body: JSON.stringify({ accountId }) }),
     ai: () => call<{ configured: boolean; keyHint: string | null; model: string }>("/api/admin/ai"),
     setAiKey: (apiKey: string | null) => call("/api/admin/ai", { method: "PUT", body: JSON.stringify({ apiKey }) }),
     overview: () => call<{ accounts: AdminAccount[]; users: AdminUser[] }>("/api/admin/overview"),

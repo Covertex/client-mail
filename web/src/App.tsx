@@ -1,3 +1,4 @@
+import { UpdateButton } from "./UpdateButton";
 import DOMPurify from "dompurify";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
@@ -724,6 +725,7 @@ export default function App() {
           title={syncing && syncPct?.account ? `Se verifică: ${syncPct.account}` : "Trimite mesajele care așteaptă și verifică acum toate conturile (F9)"}
           style={syncing ? { ["--pct" as string]: `${syncPct?.percent ?? 0}%` } : undefined} onClick={() => void sendReceive()}>
           {syncing ? `⟳ Se verifică… ${syncPct?.percent ?? 0}%` : "⟳ Trimite/Primește"}</button>
+        <UpdateButton />
         {offline && <span className="offline">Offline</span>}
         {push !== "unsupported" && (
           <button className="ghost bell" title={push === "on" ? "Notificări pornite pe acest dispozitiv (clic pentru oprire)" : push === "blocked" ? "Notificările sunt blocate în setările browserului" : "Pornește notificările pentru mailuri noi"}

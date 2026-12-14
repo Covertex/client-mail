@@ -58,12 +58,24 @@ export function buildApp(db: DB, opts: Opts) {
     reply.code(code).send({ error: code >= 500 ? describeError(err) : (err as Error).message });
   });
 
-  // Company logo for the login page and the top bar: the logo of the first mail account
-  // that has one in its signature. Public (the login page shows it), image only.
+  // Company logo for the login page and the top bar. The admin picks which mail account's
+  // logo it is (Administrare, "Logo aplicație"); until then a Covertex account is preferred,
+  // else the first account with a logo. Public (the login page shows it), image only.
+  const logoOf = (signature: string | null) =>
+    signature ? parseCompany(signature)?.logo.match(/^data:(image\/(png|jpeg|gif));base64,(.+)$/) ?? null : null;
+  const brandAccountId = () => {
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'brand_account'").get() as { value: string } | undefined;
+    return row ? Number(row.value) : null;
+  };
   app.get("/api/brand/logo", async (_req, reply) => {
-    for (const r of db.prepare("SELECT signature FROM accounts WHERE signature IS NOT NULL ORDER BY id").all() as { signature: string }[]) {
-      const m = parseCompany(r.signature)?.logo.match(/^data:(image\/(png|jpeg|gif));base64,(.+)$/);
-      if (m) return reply.header("cache-control", "public, max-age=3600").type(m[1]).send(Buffer.from(m[3], "base64"));
+    const rows = db.prepare("SELECT id, name, email, signature FROM accounts WHERE signature IS NOT NULL ORDER BY id").all() as
+      { id: number; name: string; email: string; signature: string }[];
+    const chosen = brandAccountId();
+    const covertex = (r: { name: string; email: string }) => /covertex/i.test(`${r.name} ${r.email}`);
+    const ordered = [...rows.filter((r) => r.id === chosen), ...rows.filter((r) => r.id !== chosen && covertex(r)), ...rows];
+    for (const r of ordered) {
+      const m = logoOf(r.signature);
+      if (m) return reply.header("cache-control", "no-cache").type(m[1]).send(Buffer.from(m[3], "base64"));
     }
     return reply.code(404).send({ error: "Fără logo" });
   });
@@ -539,6 +551,19 @@ export function buildApp(db: DB, opts: Opts) {
       adm.put("/api/admin/ai", async (req) => {
         const { apiKey } = z.object({ apiKey: z.string().nullable() }).parse(req.body);
         setApiKey(db, apiKey?.trim() || null);
+        return { ok: true };
+      });
+
+      // Which mail account's logo is the app logo (top bar and login page).
+      adm.get("/api/admin/brand", async () => {
+        const accounts = (db.prepare("SELECT id, name, signature FROM accounts ORDER BY id").all() as { id: number; name: string; signature: string | null }[])
+          .filter((a) => logoOf(a.signature)).map((a) => ({ id: a.id, name: a.name }));
+        return { accountId: brandAccountId(), accounts };
+      });
+      adm.put("/api/admin/brand", async (req) => {
+        const { accountId } = z.object({ accountId: z.number().int().nullable() }).parse(req.body);
+        if (accountId == null) db.prepare("DELETE FROM settings WHERE key = 'brand_account'").run();
+        else db.prepare("INSERT INTO settings (key, value) VALUES ('brand_account', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(accountId));
         return { ok: true };
       });
 
