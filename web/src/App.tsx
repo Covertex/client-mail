@@ -2,6 +2,7 @@ import DOMPurify from "dompurify";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
+import { printMessage } from "./print";
 import { AccountFolders, folderLabel } from "./Folders";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
 import { CategoryEditor, CategoryMenu, CategoryPills, Popover, RemindMenu, threadKey, type Category } from "./Marks";
@@ -348,8 +349,13 @@ export default function App() {
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [syncing, setSyncing] = useState(false);
   const sendReceiveRef = useRef<() => Promise<void>>(async () => {});
+  const printRef = useRef<(() => void) | null>(null);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "F9") { e.preventDefault(); void sendReceiveRef.current(); } };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "F9") { e.preventDefault(); void sendReceiveRef.current(); }
+      // Ctrl+P on an open mail prints the mail (not the whole app), like Outlook.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p" && printRef.current) { e.preventDefault(); printRef.current(); }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -360,6 +366,12 @@ export default function App() {
   const [push, setPush] = useState<"on" | "off" | "blocked" | "unsupported">("off");
   useEffect(() => { if (!DEMO) void pushState().then(setPush).catch(() => {}); }, []);
   const [filters, setFilters] = useState<SearchFilters>({});
+  // Where to search: every mailbox you can see, the one you are in, or a chosen one.
+  const [scope, setScopeState] = useState<string>(() => localStorage.getItem("search-scope") ?? "all");
+  const setScope = (v: string) => { setScopeState(v); localStorage.setItem("search-scope", v); };
+  const [phoneSearch, setPhoneSearch] = useState(false);
+  const currentAccountId = accounts.find((a) => a.folders.some((f) => f.id === folderId))?.id;
+  const scopeAccount = scope === "current" ? currentAccountId : scope === "all" ? undefined : accounts.some((a) => a.id === Number(scope)) ? Number(scope) : undefined;
   const [results, setResults] = useState<MessageRow[] | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const openIdRef = useRef<number | null>(null);
@@ -403,12 +415,13 @@ export default function App() {
   useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
   useEffect(() => setConfirmAll(false), [folderId]);
   useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
-  const searching = !!view || search.trim().length >= 2 || !!(filters.from || filters.after || filters.before || filters.attachments || filters.unread);
+  const searching = !!view || search.trim().length >= 2 || !!(filters.from || filters.to || filters.attName || filters.after || filters.before || filters.attachments || filters.unread);
   useEffect(() => {
     if (!logged || !searching) { setResults(null); return; }
-    const t = setTimeout(() => { api.search({ ...filters, ...view, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
+    // The personal views (flagged, categories…) always cover all mailboxes.
+    const t = setTimeout(() => { api.search({ ...filters, ...view, accountId: view ? undefined : scopeAccount, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
     return () => clearTimeout(t);
-  }, [logged, searching, search, filters, view, searchTick]);
+  }, [logged, searching, search, filters, view, searchTick, scopeAccount]);
   useEffect(() => { if (logged) void api.categories().then(setCategories).catch(() => {}); }, [logged]);
   useEffect(() => localStorage.setItem("threads", threads ? "1" : "0"), [threads]);
   useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
@@ -466,6 +479,7 @@ export default function App() {
     finally { setSyncing(false); }
   };
   sendReceiveRef.current = sendReceive;
+  printRef.current = open && !open.loading && !draft ? () => printMessage(open, session.name) : null;
 
   if (!logged) return <Login onDone={() => setLogged(true)} />;
 
@@ -676,19 +690,27 @@ export default function App() {
       <header className="topbar">
         <BrandLogo className="top-logo" />
         <button className="primary" onClick={() => setDraft(newDraft())}>✉ Mesaj nou</button>
-        <span className="search-wrap">
-          <input className="search" placeholder="Caută în toate conturile" value={search} onChange={(e) => setSearch(e.target.value)} />
+        <button className="ghost phone-only" title="Caută" onClick={() => setPhoneSearch(!phoneSearch)}>🔍</button>
+        <span className={`search-wrap ${phoneSearch ? "phone-open" : ""}`}>
+          <select className="scope" value={scope} title="Unde caut" onChange={(e) => setScope(e.target.value)}>
+            <option value="all">Toate conturile</option>
+            <option value="current">Contul curent{currentAccountId ? ` (${accounts.find((a) => a.id === currentAccountId)?.name})` : ""}</option>
+            {accounts.map((a) => <option key={a.id} value={String(a.id)}>{a.name}</option>)}
+          </select>
+          <input className="search" type="search" placeholder={`Caută după nume, telefon, text, atașament… ${scopeAccount ? "(un cont)" : "(toate conturile)"}`}
+            title={'Caută în subiect, expeditor, destinatari (Către, Cc), textul mailului, numere de telefon (scrise oricum) și numele atașamentelor. Puneți textul între ghilimele pentru o expresie exactă, de ex. "ofertă folie".'}
+            value={search} onChange={(e) => setSearch(e.target.value)} />
           <button className={`ghost filt ${filtersOpen || Object.values(filters).some(Boolean) ? "on" : ""}`} title="Căutare avansată" onClick={() => setFiltersOpen(!filtersOpen)}>⚙</button>
           {filtersOpen && (
             <div className="filters">
               <label>De la <input value={filters.from ?? ""} onChange={(e) => setFilters({ ...filters, from: e.target.value })} placeholder="nume sau adresă" /></label>
               <label>Din data <input type="date" value={filters.after ?? ""} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
               <label>Până la <input type="date" value={filters.before ?? ""} onChange={(e) => setFilters({ ...filters, before: e.target.value })} /></label>
-              <label>Cont <select value={filters.accountId ?? ""} onChange={(e) => setFilters({ ...filters, accountId: e.target.value ? Number(e.target.value) : undefined })}>
-                <option value="">Toate</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
+              <label>Către / Cc <input value={filters.to ?? ""} onChange={(e) => setFilters({ ...filters, to: e.target.value })} placeholder="nume sau adresă" /></label>
+              <label>Atașament <input value={filters.attName ?? ""} onChange={(e) => setFilters({ ...filters, attName: e.target.value })} placeholder="numele fișierului" /></label>
               <label className="check"><input type="checkbox" checked={!!filters.attachments} onChange={(e) => setFilters({ ...filters, attachments: e.target.checked })} /> Cu atașamente</label>
               <label className="check"><input type="checkbox" checked={!!filters.unread} onChange={(e) => setFilters({ ...filters, unread: e.target.checked })} /> Doar necitite</label>
-              <div className="row-btns"><button onClick={() => { setFilters({}); setSearch(""); }}>Șterge filtrele</button><button className="primary" onClick={() => setFiltersOpen(false)}>Gata</button></div>
+              <div className="row-btns"><button onClick={() => { setFilters({}); setSearch(""); setScope("all"); }}>Șterge filtrele</button><button className="primary" onClick={() => setFiltersOpen(false)}>Gata</button></div>
             </div>
           )}
         </span>
@@ -843,6 +865,7 @@ export default function App() {
             <div className="meta">
               <div><b>{open.from_addr}</b></div>
               <div>Către: {open.to_addr}</div>
+              {open.cc_addr && <div>Cc: {open.cc_addr}</div>}
               <div>{new Date(open.date).toLocaleString("ro-RO")}</div>
               <div className="readby">Citit de: {open.loading ? "…" : open.readBy.map((r) => r.display_name).join(", ") || "nimeni"}</div>
             </div>
@@ -860,6 +883,7 @@ export default function App() {
               <button onClick={() => reply(false)}>Răspunde</button>
               <button onClick={() => reply(true)}>Răspunde tuturor</button>
               <button onClick={forward}>Redirecționează</button>
+              <button disabled={!!open.loading} onClick={() => printMessage(open, session.name)} title="Printează mailul (Ctrl+P)">🖨 Print</button>
               <button className={rowOf(open.id)?.flagged ? "flag-on" : ""} onClick={() => void mark([open.id], { flagged: !rowOf(open.id)?.flagged })} title="Doar pentru dumneavoastră">⚑ {rowOf(open.id)?.flagged ? "Scoate stegulețul" : "Steguleț"}</button>
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
               <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />

@@ -252,7 +252,8 @@ export const api = {
     return delay([...seen.values()].slice(0, 10));
   },
   async search(f: SearchFilters) {
-    const words = (f.q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+    const norm = (x: string) => x.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/(\d)[\s.\-/]+(?=\d)/g, "$1");
+    const words = norm(f.q ?? "").split(/\s+/).filter(Boolean);
     const res = msgs.filter((m) => {
       const fo = folders.find((x) => x.id === m.folder_id)!;
       if (!allowed().has(fo.account_id) || myHidden().has(m.id)) return false;
@@ -261,9 +262,11 @@ export const api = {
       if (f.flagged && !mk(m.id).flagged) return false;
       if (f.category && !mk(m.id).categories.split(",").includes(f.category)) return false;
       if (f.accountId && fo.account_id !== f.accountId) return false;
-      const hay = `${m.subject} ${m.from_addr} ${m.to_addr} ${m.body}`.toLowerCase();
+      const hay = norm(`${m.subject} ${m.from_addr} ${m.to_addr} ${m.body} ${(m.att ?? []).map((a) => a.filename).join(" ")}`);
       if (!words.every((w) => hay.includes(w))) return false;
       if (f.from && !m.from_addr.toLowerCase().includes(f.from.toLowerCase())) return false;
+      if (f.to && !m.to_addr.toLowerCase().includes(f.to.toLowerCase())) return false;
+      if (f.attName && !(m.att ?? []).some((a) => a.filename.toLowerCase().includes(f.attName!.toLowerCase()))) return false;
       if (f.after && m.date < new Date(f.after).toISOString()) return false;
       if (f.before && m.date >= new Date(new Date(f.before).getTime() + 86400000).toISOString()) return false;
       if (f.attachments && !m.has_attachments) return false;

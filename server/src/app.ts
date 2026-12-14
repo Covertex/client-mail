@@ -9,6 +9,7 @@ import { createFolder, loadAttachments, loadBody, moveMessages, runSync, syncAcc
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
+import { excerpt, indexPending, likeArg, parseQuery } from "./search.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
 import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
 import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
@@ -152,7 +153,7 @@ export function buildApp(db: DB, opts: Opts) {
       const acc = messageAccount(db, id);
       if (acc === undefined) return reply.code(404).send({ error: "Mesajul nu există" });
       if (!allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
-      const meta = db.prepare("SELECT id, folder_id, subject, from_addr, to_addr, date, has_attachments, message_id FROM messages WHERE id = ?").get(id);
+      const meta = db.prepare("SELECT id, folder_id, subject, from_addr, to_addr, cc_addr, date, has_attachments, message_id FROM messages WHERE id = ?").get(id);
       const body = await getBody(db, id);
       markRead(db, req.user.id, [id]);
       return { ...(meta as object), body, readBy: readers(db, id), claim: claimView(getClaim(db, id), req.user.id) };
@@ -188,11 +189,13 @@ export function buildApp(db: DB, opts: Opts) {
       return [...found.values()].sort((x, y) => y.n - x.n).slice(0, 10).map(({ name, email }) => ({ name, email }));
     });
 
-    // Advanced search across the mailboxes the colleague can see. Also serves the
-    // personal views: flagged, snoozed ("Amânate") and one category.
+    // Search across the mailboxes the colleague can see (all, or one account): subject,
+    // names and addresses (From, To, Cc), the text of the mail, phone numbers and
+    // attachment names. Also serves the personal views: flagged, snoozed ("Amânate"), one category.
     priv.get("/api/search", async (req) => {
       const f = z.object({
-        q: z.string().max(200).default(""), from: z.string().max(200).default(""),
+        q: z.string().max(200).default(""), from: z.string().max(200).default(""), to: z.string().max(200).default(""),
+        attName: z.string().max(200).default(""),
         after: z.string().max(30).default(""), before: z.string().max(30).default(""),
         attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
         flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), ignored: z.coerce.number().default(0), category: z.string().max(60).default(""),
@@ -200,20 +203,28 @@ export function buildApp(db: DB, opts: Opts) {
       let ids = [...allowedAccounts(db, req.user.id)];
       if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
       if (!ids.length) return [];
+      indexPending(db);
       const where = [`f.account_id IN (${ids.join(",")})`];
       const params: Record<string, unknown> = {};
-      f.q.split(/\s+/).filter(Boolean).slice(0, 10).forEach((w, i) => {
-        where.push(`(m.subject LIKE @w${i} OR m.from_addr LIKE @w${i} OR m.to_addr LIKE @w${i} OR m.snippet LIKE @w${i} OR m.body_text LIKE @w${i})`);
-        params[`w${i}`] = `%${w}%`;
-      });
-      if (f.from) { where.push("m.from_addr LIKE @from"); params.from = `%${f.from}%`; }
+      const terms = parseQuery(f.q);
+      terms.forEach((t, i) => { where.push(`m.search_text LIKE @w${i} ESCAPE '\\'`); params[`w${i}`] = likeArg(t); });
+      const field = (col: string, name: string, value: string) => {
+        value.split(/\s+/).filter(Boolean).slice(0, 10).forEach((t, i) => { where.push(`${col} LIKE @${name}${i} ESCAPE '\\'`); params[`${name}${i}`] = likeArg(t); });
+      };
+      field("m.from_addr", "from", f.from);
+      field("(COALESCE(m.to_addr, '') || ' ' || COALESCE(m.cc_addr, ''))", "to", f.to);
+      field("m.attachments", "att", f.attName);
       if (f.after) { where.push("m.date >= @after"); params.after = new Date(f.after).toISOString(); }
       if (f.before) { where.push("m.date < @before"); params.before = new Date(new Date(f.before).getTime() + 86400000).toISOString(); }
-      if (f.attachments) where.push("m.has_attachments = 1");
+      if (f.attachments || f.attName) where.push("m.has_attachments = 1");
       if (f.unread) where.push("r.message_id IS NULL");
       if (f.flagged) where.push("um.flagged = 1");
       if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
-      return queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored });
+      const rows = queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored }) as ({ id: number; snippet: string | null } & Record<string, unknown>)[];
+      if (!terms.length || !rows.length) return rows;
+      // Show where the words were found in the text, like Outlook does.
+      const texts = new Map((db.prepare(`SELECT id, body_text FROM messages WHERE id IN (${rows.map((r) => r.id).join(",")})`).all() as { id: number; body_text: string | null }[]).map((r) => [r.id, r.body_text]));
+      return rows.map((r) => ({ ...r, snippet: excerpt(texts.get(r.id), terms) ?? r.snippet }));
     });
 
     // Move to a folder / new folder: these change the real mailbox, for everyone.

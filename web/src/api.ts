@@ -8,7 +8,7 @@ export interface MessageRow { id: number; subject: string; from_addr: string; to
   categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string;
   // 1 for a reply sent from this mailbox, added to the list when "Conversații" is on.
   sent?: number }
-export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; loading?: boolean }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; cc_addr?: string | null; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; loading?: boolean }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
@@ -143,7 +143,7 @@ export interface SendMail {
   sendAt?: string;
 }
 export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
-export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }
+export interface SearchFilters { q?: string; from?: string; to?: string; attName?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }
 export interface Template { id: number; name: string; html: string; author: string | null }
 export interface Rule { id: number; account_id: number; field: "from" | "subject" | "to"; contains: string; folder_path: string; enabled: number }
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
