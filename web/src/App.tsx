@@ -423,13 +423,16 @@ export default function App() {
     const t = setTimeout(() => { api.search({ ...filters, ...view, accountId: view ? undefined : scopeAccount, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
     return () => clearTimeout(t);
   }, [logged, searching, search, filters, view, searchTick, scopeAccount]);
-  useEffect(() => { if (logged) void api.categories().then(setCategories).catch(() => {}); }, [logged]);
+  // Categories are reloaded with the sidebar (not only at login), so a failed first load
+  // (server busy syncing, weak connection) no longer leaves them missing until Ctrl+F5.
+  const loadCategories = useCallback(() => api.categories().then(setCategories).catch(() => {}), []);
+  useEffect(() => { if (logged) void loadCategories(); }, [logged, loadCategories]);
   useEffect(() => localStorage.setItem("threads", threads ? "1" : "0"), [threads]);
   useEffect(() => { setSelected(new Set()); setLastPick(null); }, [folderId]);
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
-    const refresh = () => { void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); };
+    const refresh = () => { void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); void loadCategories(); };
     const t = setInterval(() => { void flushOutbox(); refresh(); }, 15_000);
     // Also right away when a new-mail notification arrives or the window comes back into view.
     const onSw = (e: MessageEvent) => { if (e.data?.type === "new-mail") refresh(); };
@@ -437,7 +440,7 @@ export default function App() {
     navigator.serviceWorker?.addEventListener("message", onSw);
     document.addEventListener("visibilitychange", onVis); window.addEventListener("focus", onVis);
     return () => { clearInterval(t); navigator.serviceWorker?.removeEventListener("message", onSw); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", onVis); };
-  }, [logged, loadAccounts, loadMessages]);
+  }, [logged, loadAccounts, loadMessages, loadCategories]);
   useEffect(() => { if (toast.text) { const t = setTimeout(() => setToast(""), toast.undo ? 8000 : 4000); return () => clearTimeout(t); } }, [toast]);
 
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
