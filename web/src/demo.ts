@@ -14,13 +14,13 @@ const companies: Record<number, Company | null> = {
   3: null,
 };
 let users: DemoUser[] = [
-  { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [], signature: sig("Marius", "Director", "0700 000 001") },
+  { id: 1, username: "marius", display_name: "Marius", is_admin: true, accountIds: [1, 2, 3], signature: sig("Marius", "Director", "0700 000 001") },
   { id: 2, username: "ana", display_name: "Ana", is_admin: false, accountIds: [1, 2], signature: sig("Ana", "Vânzări", "0700 000 002") },
   { id: 3, username: "george", display_name: "George", is_admin: false, accountIds: [2, 3], signature: null },
 ];
 let current: string | null = null;
 const me = () => users.find((u) => u.username === current);
-const allowed = () => { const u = me(); return new Set(u?.is_admin ? accounts.map((a) => a.id) : u?.accountIds ?? []); };
+const allowed = () => new Set(me()?.accountIds ?? []);
 
 let accounts: { id: number; name: string; email: string }[] = [
   { id: 1, name: "Office Covertex", email: "office@covertex.example" },
@@ -316,6 +316,7 @@ let demoAiKey: string | null = "demo";
     const nid = Math.max(0, ...accounts.map((x) => x.id)) + 1;
     companies[nid] = a.signature ?? null;
     accounts.push({ id: nid, name: a.name, email: a.email });
+    users.filter((u) => u.is_admin).forEach((u) => u.accountIds.push(nid));
     const base = Math.max(0, ...folders.map((f) => f.id));
     specials.forEach((sp, j) => folders.push({ id: base + j + 1, account_id: nid, name: sp.slice(1), path: sp.slice(1), special_use: sp }));
     return delay({ id: nid });

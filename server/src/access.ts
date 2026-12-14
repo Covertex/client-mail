@@ -5,11 +5,10 @@ export function isAdmin(db: DB, userId: number) {
   return !!u?.is_admin;
 }
 
-// Mailbox ids this user may see.
+// Mailbox ids this user sees. Admins too only see the mailboxes ticked for them
+// (they can still manage every mailbox in Administrare).
 export function allowedAccounts(db: DB, userId: number): Set<number> {
-  const rows = isAdmin(db, userId)
-    ? db.prepare("SELECT id AS account_id FROM accounts").all()
-    : db.prepare("SELECT account_id FROM user_accounts WHERE user_id = ?").all(userId);
+  const rows = db.prepare("SELECT account_id FROM user_accounts WHERE user_id = ?").all(userId);
   return new Set((rows as { account_id: number }[]).map((r) => r.account_id));
 }
 
