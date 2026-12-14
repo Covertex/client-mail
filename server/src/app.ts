@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { createFolder, describeError, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow } from "./sync.js";
+import { createFolder, describeError, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -462,10 +462,16 @@ export function buildApp(db: DB, opts: Opts) {
 
     // "Trimite/Primește" (as in Outlook, F9): sends what is due and checks every mailbox
     // the colleague can see right now, all folders, instead of waiting for the timer.
+    // Progress of each colleague's own "Trimite/Primește", polled by the app for the percent.
+    const progress = new Map<number, SyncProgress & { running: boolean }>();
+    priv.get("/api/sync/progress", async (req) => progress.get(req.user.id) ?? { running: false, percent: 0, account: null });
     priv.post("/api/sync", async (req) => {
+      const userId = req.user.id;
+      progress.set(userId, { running: true, percent: 0, account: null });
       const sentFrom = await outboxRunner.flush().catch(() => [] as number[]);
-      const ids = [...allowedAccounts(db, req.user.id)];
-      const done = syncNow(db, { full: true, accountIds: ids });
+      const ids = [...allowedAccounts(db, userId)];
+      const done = syncNow(db, { full: true, accountIds: ids, onProgress: (p) => progress.set(userId, { running: true, ...p }) });
+      void done.catch(() => {}).finally(() => progress.set(userId, { running: false, percent: 100, account: null }));
       // Answer within a minute even if a mail server is slow; the sync carries on.
       const finished = await Promise.race([done.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 60_000))]);
       const errors = (db.prepare(`SELECT name, last_error FROM accounts WHERE last_error IS NOT NULL AND id IN (${ids.join(",") || "0"})`).all() as { name: string; last_error: string }[]);

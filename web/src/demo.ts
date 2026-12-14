@@ -75,6 +75,7 @@ const reads = new Map<string, Map<number, string>>(users.map((u) => [u.username,
 reads.get("ana")!.set(4, new Date(now - 4 * H).toISOString()).set(6, new Date(now - 40 * H).toISOString());
 reads.get("george")!.set(10, new Date(now - 2 * H).toISOString());
 
+let syncStart = 0;
 const delay = <T>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 120));
 const orders = new Map<string, number[]>();
 const hiddenBy = new Map<string, Set<number>>();
@@ -136,7 +137,15 @@ export const api = {
     const sent = withSent && sentF ? msgs.filter((m) => m.folder_id === sentF.id && !myHidden().has(m.id) && keys.has(threadKey(m.subject))) : [];
     return ok<MessageRow[]>([...list.map(row), ...sent.map((m) => ({ ...row(m), is_read: 1, sent: 1 }))]);
   },
-  syncNow: () => delay({ sent: 0, finished: true, errors: [] as { name: string; last_error: string }[] }),
+  syncNow: () => {
+    syncStart = Date.now();
+    return new Promise<{ sent: number; finished: boolean; errors: { name: string; last_error: string }[] }>((r) => setTimeout(() => r({ sent: 0, finished: true, errors: [] }), 4000));
+  },
+  syncProgress: () => {
+    const f = Math.min(1, (Date.now() - syncStart) / 4000);
+    const names = accounts.map((a) => a.name);
+    return delay({ running: f < 1, percent: Math.min(99, Math.floor(f * 100)), account: names[Math.min(names.length - 1, Math.floor(f * names.length))] ?? null });
+  },
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());
