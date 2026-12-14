@@ -199,6 +199,8 @@ export function openDb(file: string): DB {
   if (!mcols.has("attachments")) db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT");
   // 1 when the attachment files are saved on this server (see attachstore.ts).
   if (!mcols.has("att_cached")) db.exec("ALTER TABLE messages ADD COLUMN att_cached INTEGER NOT NULL DEFAULT 0");
+  // Message-ID this mail answers, so a sent reply joins its conversation.
+  if (!mcols.has("in_reply_to")) db.exec("ALTER TABLE messages ADD COLUMN in_reply_to TEXT");
   // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
   const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
   if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");

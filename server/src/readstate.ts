@@ -90,6 +90,28 @@ export function listMessages(db: DB, userId: number, folderId: number, limit = 5
   return queryMessages(db, userId, where, { folder: folderId, before: before ?? null }, limit);
 }
 
+// Same rule as the conversation grouping in the app: subject without Re:/Fw:/Tr: prefixes.
+export const threadKey = (subject: string) => subject.replace(/^\s*((re|fw|fwd|tr|aw|răsp|r)\s*(\[\d+\])?\s*:\s*)+/i, "").trim().toLowerCase();
+
+// Conversations, as in Outlook: the replies the team sent from this mailbox (its Sent
+// folder) that belong to the conversations in the list, matched by In-Reply-To or subject.
+export function sentReplies(db: DB, userId: number, folderId: number, rows: { subject: string | null; message_id: string | null; date: string | null }[]) {
+  const f = db.prepare("SELECT account_id, special_use FROM folders WHERE id = ?").get(folderId) as { account_id: number; special_use: string | null } | undefined;
+  if (!f || f.special_use === "\\Sent" || !rows.length) return [];
+  const sent = db.prepare("SELECT id FROM folders WHERE account_id = ? AND special_use = '\\Sent'").all(f.account_id) as { id: number }[];
+  if (!sent.length) return [];
+  const keys = new Set(rows.map((r) => threadKey(r.subject ?? "")).filter(Boolean));
+  const ids = new Set(rows.map((r) => r.message_id).filter(Boolean));
+  // A reply is never older than the oldest mail in the list.
+  const oldest = rows.reduce((d, r) => (r.date && r.date < d ? r.date : d), rows[0].date ?? "");
+  const cand = queryMessages(db, userId, [`m.folder_id IN (${sent.map((x) => x.id).join(",")})`, "m.date >= @oldest"], { oldest }, 1000) as
+    ({ subject: string | null; message_id: string | null; is_read: number } & Record<string, unknown>)[];
+  const irt = new Map((db.prepare(`SELECT id, in_reply_to FROM messages WHERE folder_id IN (${sent.map((x) => x.id).join(",")}) AND in_reply_to IS NOT NULL`).all() as { id: number; in_reply_to: string }[]).map((r) => [r.id, r.in_reply_to]));
+  // Your own sent mail is never "unread".
+  return cand.filter((m) => keys.has(threadKey(m.subject ?? "")) || ids.has(irt.get(m.id as number) ?? ""))
+    .map((m) => ({ ...m, is_read: 1, sent: 1 }));
+}
+
 export interface Marks { flagged?: boolean; categories?: string[]; remindAt?: string | null }
 export function setMarks(db: DB, userId: number, ids: number[], m: Marks) {
   const up = db.prepare("INSERT OR IGNORE INTO user_marks (user_id, message_id) VALUES (?, ?)");
