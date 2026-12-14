@@ -202,6 +202,21 @@ export const api = {
     for (const m of msgs) if (ids.includes(m.id) && folders.find((f) => f.id === m.folder_id)!.account_id === t.account_id) { m.folder_id = folderId; n++; }
     return delay({ moved: n });
   },
+  async notInterested(id: number) {
+    const NAME = "Nu mă interesează";
+    const m = msgs.find((x) => x.id === id)!;
+    const acc = folders.find((f) => f.id === m.folder_id)!.account_id;
+    const sender = (m.from_addr.match(/<([^>]+)>/)?.[1] ?? m.from_addr).trim().toLowerCase();
+    let f = folders.find((x) => x.account_id === acc && x.name === NAME);
+    if (!f) { f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: acc, name: NAME, path: NAME, special_use: null as string | null }; folders.push(f); }
+    const inbox = folders.find((x) => x.account_id === acc && x.special_use === "\\Inbox")?.id;
+    const ids = msgs.filter((x) => x.id === id || (x.folder_id === inbox && x.from_addr.toLowerCase().includes(sender))).map((x) => x.id);
+    await this.setRead([id], true);
+    for (const x of msgs) if (ids.includes(x.id)) x.folder_id = f.id;
+    const ruleCreated = !rules.some((r) => r.account_id === acc && r.contains === sender && r.folder_path === f!.path);
+    if (ruleCreated) rules.push({ id: rules.length + 1, account_id: acc, field: "from", contains: sender, folder_path: f.path, enabled: 1 });
+    return delay({ moved: ids.length, ids, sender, folder: { id: f.id, path: f.path, name: f.name }, ruleCreated });
+  },
   async createFolder(accountId: number, name: string) {
     const f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: accountId, name, path: name, special_use: null as string | null };
     folders.push(f); return delay(f);
