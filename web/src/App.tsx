@@ -254,6 +254,62 @@ function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[];
   );
 }
 
+// "De trimis": mails waiting to go out (scheduled, or still in the few seconds of "Anulează").
+function ScheduledPanel({ items, accounts, reload, onToast, onClose, onEdit }: {
+  items: Scheduled[]; accounts: Account[]; reload: () => Promise<void>; onToast: (t: string) => void; onClose: () => void; onEdit: (d: Draft) => void;
+}) {
+  const [busy, setBusy] = useState<number | null>(null);
+  useEffect(() => { const t = setInterval(() => void reload(), 15_000); return () => clearInterval(t); }, [reload]);
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); }; addEventListener("keydown", k); return () => removeEventListener("keydown", k); }, [onClose]);
+  const run = async (id: number, f: () => Promise<void>) => {
+    setBusy(id);
+    try { await f(); } catch (e) { onToast((e as Error).message); }
+    setBusy(null); void reload();
+  };
+  const edit = (x: Scheduled) => run(x.id, async () => {
+    const m = await api.editScheduled(x.id);
+    let quote: Draft["quote"];
+    if (m.forwardFrom) { try { quote = { kind: "forward", message: (await api.message(m.forwardFrom.messageId)).data }; } catch { /* offline: send without them */ } }
+    onEdit({
+      accountId: m.accountId, to: m.to, cc: m.cc ?? "", subject: m.subject, text: m.text ?? "", html: m.html, inReplyTo: m.inReplyTo, quote,
+      files: (m.attachments ?? []).map((a) => ({ ...a, size: Math.floor(a.data.length * 0.75) })),
+      keepAttachments: m.forwardFrom?.indexes,
+    });
+    onToast("Mesajul a fost scos din coadă. Îl puteți modifica și trimite sau programa din nou.");
+  });
+  return (
+    <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="sched-panel" role="dialog" aria-label="De trimis">
+        <div className="compose-head"><b>🕒 De trimis ({items.length})</b><button className="ghost" onClick={onClose} aria-label="Închide">✕</button></div>
+        {items.length === 0 ? <p className="empty">Nu aveți mesaje care așteaptă să plece.</p> : (
+          <ul className="sched-list">
+            {items.map((x) => {
+              const acc = accounts.find((a) => a.id === x.account_id);
+              return (
+                <li key={x.id} className={`sched-item ${x.status === "failed" ? "failed" : ""}`}>
+                  <div className="sched-subject" title={x.subject}>{x.subject || "(fără subiect)"}</div>
+                  <div className="sched-meta" title={x.to_addr}>către {x.to_addr}</div>
+                  <div className="sched-meta">
+                    {x.status === "failed" ? <span className="error">Nu a plecat: {x.error}</span>
+                      : <>Pleacă {new Date(x.send_at).toLocaleString("ro-RO", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</>}
+                    {acc && <> · din {acc.name}</>}
+                  </div>
+                  <div className="sched-btns">
+                    <button disabled={busy !== null} onClick={() => void edit(x)}>✎ Editează</button>
+                    <button disabled={busy !== null} className="primary" onClick={() => void run(x.id, async () => { await api.sendScheduledNow(x.id); onToast("Mesajul pleacă acum."); })}>
+                      {x.status === "failed" ? "↻ Încearcă din nou" : "➤ Trimite acum"}</button>
+                    <button disabled={busy !== null} onClick={() => void run(x.id, async () => { await api.cancelScheduled(x.id); onToast("Trimiterea a fost anulată."); })}>Anulează</button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function offlineQuote(q: NonNullable<Draft["quote"]>) {
   const m = q.message;
   const orig = m.body?.html ? DOMPurify.sanitize(m.body.html, { FORBID_TAGS: ["form", "input", "button", "textarea", "select", "style"] }) : textToHtml(m.body?.text ?? "");
@@ -640,18 +696,7 @@ export default function App() {
 
       <nav className="folders">
         <div className="folders-head">
-          {scheduled.length > 0 && <button className="ghost sched-link" onClick={() => setShowScheduled(!showScheduled)}>🕒 De trimis ({scheduled.length})</button>}
-          {showScheduled && (
-            <div className="sched">
-              {scheduled.map((x) => (
-                <div key={x.id} className="sched-row">
-                  <div><b>{x.subject || "(fără subiect)"}</b><br /><span className="muted">către {x.to_addr} · {new Date(x.send_at).toLocaleString("ro-RO")}</span>
-                    {x.status === "failed" && <div className="error">Nu a plecat: {x.error}</div>}</div>
-                  <button onClick={async () => { await api.cancelScheduled(x.id).catch((e) => setToast((e as Error).message)); void loadScheduled(); }}>Anulează</button>
-                </div>
-              ))}
-            </div>
-          )}
+          {scheduled.length > 0 && <button className="ghost sched-link" title="Mesaje programate sau care așteaptă să plece" onClick={() => { setShowScheduled(true); void loadScheduled(); }}>🕒 De trimis ({scheduled.length})</button>}
           <button className={`ghost arrange ${arranging ? "on" : ""}`} onClick={() => setArranging(!arranging)} title="Aranjează conturile">{arranging ? "✓ Gata" : "⇅ Aranjează"}</button>
         </div>
           <div className="views">
@@ -815,6 +860,9 @@ export default function App() {
       </article>
 
       </>}
+      {showScheduled && <ScheduledPanel items={scheduled} accounts={accounts} reload={loadScheduled} onToast={setToast}
+        onClose={() => setShowScheduled(false)}
+        onEdit={(d) => { setShowScheduled(false); setDraft(d); }} />}
       {viewing && <AttachmentViewer att={viewing} onClose={() => setViewing(null)} />}
       {catEdit && <CategoryEditor initial={categories} onClose={() => setCatEdit(false)} onSave={async (l) => { await api.saveCategories(l); setCategories(await api.categories()); }} />}
       {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} onClose={(r) => {

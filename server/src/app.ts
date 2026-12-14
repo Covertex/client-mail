@@ -465,6 +465,23 @@ export function buildApp(db: DB, opts: Opts) {
       if (!r.changes) return reply.code(409).send({ error: "Mesajul a plecat deja" });
       return { ok: true };
     });
+    // "Trimite acum": moves the time to now (also retries one that failed).
+    priv.post("/api/scheduled/:id/now", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const r = db.prepare("UPDATE outbox SET send_at = ?, status = 'waiting', error = NULL WHERE id = ? AND user_id = ? AND status IN ('waiting','failed')")
+        .run(new Date().toISOString(), id, req.user.id);
+      if (!r.changes) return reply.code(409).send({ error: "Mesajul a plecat deja" });
+      void outboxRunner.flush().catch(() => {});
+      return { ok: true };
+    });
+    // "Editează": takes the mail out of the queue and gives it back to the compose window.
+    priv.post("/api/scheduled/:id/edit", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const row = db.prepare("SELECT payload FROM outbox WHERE id = ? AND user_id = ? AND status IN ('waiting','failed')").get(id, req.user.id) as { payload: string } | undefined;
+      if (!row || !db.prepare("DELETE FROM outbox WHERE id = ? AND user_id = ? AND status IN ('waiting','failed')").run(id, req.user.id).changes)
+        return reply.code(409).send({ error: "Mesajul a plecat deja" });
+      return sendSchema.parse(JSON.parse(row.payload));
+    });
 
     // ---- Administration: mailboxes, users and who sees what. Admins only. ----
     priv.register(async (adm) => {
