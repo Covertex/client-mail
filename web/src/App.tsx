@@ -346,6 +346,13 @@ export default function App() {
   const [viewing, setViewing] = useState<ViewedAttachment | null>(null);
   const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }>(null);
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
+  const [syncing, setSyncing] = useState(false);
+  const sendReceiveRef = useRef<() => Promise<void>>(async () => {});
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === "F9") { e.preventDefault(); void sendReceiveRef.current(); } };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [searchTick, setSearchTick] = useState(0);
   const [hideAlerts, setHideAlerts] = useState("");
@@ -379,7 +386,7 @@ export default function App() {
   }, []);
   const loadMessages = useCallback(async () => {
     if (folderId == null) return;
-    const r = await api.messages(folderId, onlyUnread);
+    const r = await api.messages(folderId, onlyUnread, threads);
     // Keep the mail being read in the list even when the unread filter would drop it.
     setMessages((prev) => {
       // New mail in this folder: refresh the unread counts at the same moment.
@@ -389,7 +396,7 @@ export default function App() {
       return [...keep, ...r.data].sort((a, b) => b.date.localeCompare(a.date));
     });
     setHasMore(r.data.length >= 200); setOffline(r.offline);
-  }, [folderId, onlyUnread, loadAccounts]);
+  }, [folderId, onlyUnread, threads, loadAccounts]);
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); }).catch(() => {}); }, [logged, adminOpen]);
@@ -422,6 +429,8 @@ export default function App() {
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
   const account = accounts.find((a) => a.id === folder?.account_id);
   const visible: MessageRow[] = results ?? messages.filter((m) =>
+    // Sent replies are only fetched to complete conversations.
+    (threads || !m.sent) &&
     // The mail being read stays in the list even after it becomes read.
     (!onlyUnread || !m.is_read || m.id === open?.id) &&
     (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
@@ -433,10 +442,30 @@ export default function App() {
     const groups = new Map<string, (typeof visible)[number][]>();
     for (const m of visible) { const k = threadKey(m.subject || ""); groups.set(k, [...(groups.get(k) ?? []), m]); }
     for (const [key, list] of groups) {
-      shown.push({ m: { ...list[0], is_read: list.every((x) => x.is_read) ? 1 : 0, flagged: list.some((x) => x.flagged) ? 1 : 0 }, count: list.length, key, child: false });
+      // The row shows the newest mail received (with the date of the latest reply);
+      // replies sent from this mailbox only appear inside a conversation.
+      const head = list.find((x) => !x.sent);
+      if (!head) continue;
+      shown.push({ m: { ...head, date: list[0].date, is_read: list.every((x) => x.is_read) ? 1 : 0, flagged: list.some((x) => x.flagged) ? 1 : 0 }, count: list.length, key, child: false });
       if (expanded === key && list.length > 1) list.forEach((x) => shown.push({ m: x, count: 1, key, child: true }));
     }
   } else visible.forEach((m) => shown.push({ m, count: 1, key: String(m.id), child: false }));
+
+  // "Trimite/Primește" (Outlook, F9): sends what waits and checks all mailboxes now.
+  const sendReceive = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      await flushOutbox();
+      const r = await api.syncNow();
+      await Promise.all([loadAccounts(), loadMessages(), loadScheduled()]);
+      setSearchTick((t) => t + 1);
+      setToast(r.errors.length ? `Verificat. Probleme la: ${r.errors.map((e) => e.name).join(", ")}`
+        : r.finished ? "Toate conturile au fost verificate." : "Unele conturi răspund greu; verificarea continuă în fundal.");
+    } catch (e) { setToast((e as Error).message); }
+    finally { setSyncing(false); }
+  };
+  sendReceiveRef.current = sendReceive;
 
   if (!logged) return <Login onDone={() => setLogged(true)} />;
 
@@ -663,6 +692,8 @@ export default function App() {
             </div>
           )}
         </span>
+        <button className="ghost sendrecv" disabled={syncing} title="Trimite mesajele care așteaptă și verifică acum toate conturile (F9)" onClick={() => void sendReceive()}>
+          {syncing ? "⟳ Se verifică…" : "⟳ Trimite/Primește"}</button>
         {offline && <span className="offline">Offline</span>}
         {push !== "unsupported" && (
           <button className="ghost bell" title={push === "on" ? "Notificări pornite pe acest dispozitiv (clic pentru oprire)" : push === "blocked" ? "Notificările sunt blocate în setările browserului" : "Pornește notificările pentru mailuri noi"}
@@ -778,7 +809,7 @@ export default function App() {
           <div key={m.id} className={`row ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
             onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m))}>
             <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
-            <div className="row-top"><span className="from">{senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
+            <div className="row-top"><span className="from">{m.sent ? <><span className="sent-tag" title="Trimis din acest cont">📤 Trimis</span> către {senderName(m.to_addr.split(",")[0] ?? "")}</> : senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">
               {count > 1 && <button className="ghost thread-count" title="Arată toată conversația" onClick={(e) => { e.stopPropagation(); setExpanded(expanded === key ? null : key); }}>{expanded === key ? "▾" : "▸"} {count}</button>}
               {m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}
@@ -792,7 +823,7 @@ export default function App() {
             {m.snippet && <div className="row-snippet">{m.snippet}</div>}
             <span className="row-tools">
               <button className={`ghost ${m.flagged ? "flag" : ""}`} title={m.flagged ? "Scoate stegulețul" : "Pune steguleț"} onClick={(e) => { e.stopPropagation(); void mark([m.id], { flagged: !m.flagged }); }}>⚑</button>
-              {view?.ignored
+              {m.sent ? null : view?.ignored
                 ? <button className="ghost" title="Mă interesează din nou: mailurile de la acest expeditor revin în Inbox" onClick={(e) => { e.stopPropagation(); void interestedAgain(m); }}>↩</button>
                 : <button className="ghost" title="Nu mă interesează: citit și, doar pentru mine, mailurile de la acest expeditor (și cele viitoare) merg în „Nu mă interesează”" onClick={(e) => { e.stopPropagation(); void notInterested(m); }}>🚫</button>}
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
@@ -833,7 +864,7 @@ export default function App() {
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
               <RemindMenu active={!!rowOf(open.id)?.remind_at} onSet={(d) => void mark([open.id], { remindAt: d && d.toISOString() })} />
               <MoveMenu groups={accounts.filter((a) => a.folders.some((f) => f.id === open.folder_id)).map((a) => ({ account: a, ids: [open.id], current: open.folder_id }))} onMove={(ids, f) => void moveTo(ids, f)} />
-              {view?.ignored
+              {rowOf(open.id)?.sent ? null : view?.ignored
                 ? <button className="right" onClick={() => open && void interestedAgain(open)} title="Mailurile de la acest expeditor revin în Inbox">↩ Mă interesează din nou</button>
                 : <button className="right" onClick={() => open && void notInterested(open)} title="Doar pentru dumneavoastră: citit, iar mailurile de la acest expeditor (și cele viitoare, din toate conturile) merg în „Nu mă interesează”. Colegii le văd în continuare.">🚫 Nu mă interesează</button>}
               <button onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>

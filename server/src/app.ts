@@ -4,8 +4,8 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { createFolder, loadAttachments, loadBody, moveMessages, syncAccount, type AccountRow } from "./sync.js";
+import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { createFolder, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -28,6 +28,9 @@ interface Opts {
   createFolder?: typeof createFolder;
   sendMail?: typeof sendMail;
   syncAccount?: typeof syncAccount;
+  runSync?: typeof runSync;
+  // Called with the mail accounts something was just sent from (index.ts syncs their Sent folder).
+  afterSend?: (accountIds: number[]) => void;
   draftReply?: typeof draftReply;
 }
 
@@ -42,8 +45,10 @@ export function buildApp(db: DB, opts: Opts) {
   const mkFolder = opts.createFolder ?? createFolder;
   const send = opts.sendMail ?? sendMail;
   const sync = opts.syncAccount ?? syncAccount;
+  const syncNow = opts.runSync ?? runSync;
   const draft = opts.draftReply ?? draftReply;
-  const outboxRunner = { flush: async () => {} };
+  // flush() returns the mail accounts it sent from (their Sent folder is synced right after).
+  const outboxRunner = { flush: async (): Promise<number[]> => [] };
   app.register(cors, { origin: true });
   app.register(jwt, { secret: opts.jwtSecret, sign: { expiresIn: "30d" } });
   app.setErrorHandler((err, _req, reply) => {
@@ -127,10 +132,12 @@ export function buildApp(db: DB, opts: Opts) {
 
     priv.get("/api/folders/:id/messages", async (req, reply) => {
       const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
-      const { before, limit, unread } = z.object({ before: z.string().optional(), limit: z.coerce.number().max(200).default(50), unread: z.coerce.number().default(0) }).parse(req.query);
+      const { before, limit, unread, sent } = z.object({ before: z.string().optional(), limit: z.coerce.number().max(200).default(50), unread: z.coerce.number().default(0), sent: z.coerce.number().default(0) }).parse(req.query);
       const acc = folderAccount(db, id);
       if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
-      return listMessages(db, req.user.id, id, limit, before, unread === 1);
+      const rows = listMessages(db, req.user.id, id, limit, before, unread === 1) as { subject: string | null; message_id: string | null; date: string | null }[];
+      // "Conversații": add the replies sent from this mailbox, so a thread shows both sides.
+      return sent === 1 ? [...rows, ...sentReplies(db, req.user.id, id, rows)] : rows;
     });
 
     priv.post("/api/folders/:id/read-all", async (req, reply) => {
@@ -428,12 +435,31 @@ export function buildApp(db: DB, opts: Opts) {
     outboxRunner.flush = async () => {
       const due = db.prepare("SELECT id, user_id, payload FROM outbox WHERE status = 'waiting' AND send_at <= ? ORDER BY send_at LIMIT 20")
         .all(new Date().toISOString()) as { id: number; user_id: number; payload: string }[];
+      const sent = new Set<number>();
       for (const o of due) {
         if (!db.prepare("UPDATE outbox SET status = 'sending' WHERE id = ? AND status = 'waiting'").run(o.id).changes) continue;
-        try { await deliver(o.user_id, sendSchema.parse(JSON.parse(o.payload))); db.prepare("DELETE FROM outbox WHERE id = ?").run(o.id); }
+        try {
+          const m = sendSchema.parse(JSON.parse(o.payload));
+          await deliver(o.user_id, m); db.prepare("DELETE FROM outbox WHERE id = ?").run(o.id);
+          sent.add(m.accountId);
+        }
         catch (e) { db.prepare("UPDATE outbox SET status = 'failed', error = ? WHERE id = ?").run(String((e as Error).message ?? e), o.id); }
       }
+      if (sent.size) opts.afterSend?.([...sent]);
+      return [...sent];
     };
+
+    // "Trimite/Primește" (as in Outlook, F9): sends what is due and checks every mailbox
+    // the colleague can see right now, all folders, instead of waiting for the timer.
+    priv.post("/api/sync", async (req) => {
+      const sentFrom = await outboxRunner.flush().catch(() => [] as number[]);
+      const ids = [...allowedAccounts(db, req.user.id)];
+      const done = syncNow(db, { full: true, accountIds: ids });
+      // Answer within a minute even if a mail server is slow; the sync carries on.
+      const finished = await Promise.race([done.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 60_000))]);
+      const errors = (db.prepare(`SELECT name, last_error FROM accounts WHERE last_error IS NOT NULL AND id IN (${ids.join(",") || "0"})`).all() as { name: string; last_error: string }[]);
+      return { sent: sentFrom.length, finished, errors };
+    });
 
     const undoSeconds = opts.undoSeconds ?? 10;
     priv.post("/api/send", async (req, reply) => {

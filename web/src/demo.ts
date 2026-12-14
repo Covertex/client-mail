@@ -1,6 +1,7 @@
 // In-browser stand-in for the server, used only by the clickable demo build
 // (npm run build:demo). Same shapes as the real API, made-up sample data.
 import type { Account, AccountInput, Company, AdminAccount, AdminUser, MessageFull, MessageRow, Rule, Scheduled, SearchFilters, SendMail, Signature, Template, UserInput } from "./api";
+import { threadKey } from "./Marks";
 
 type DemoUser = { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null };
 const LOGO = "data:image/svg+xml;base64," + btoa('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect width="120" height="40" rx="6" fill="#0f6cbd"/><text x="60" y="26" font-family="Arial" font-size="16" font-weight="bold" fill="#fff" text-anchor="middle">COVERTEX</text></svg>');
@@ -54,9 +55,12 @@ const sample: [number, string, string, string, number][] = [
   [7, "Furnizor Folie SRL <facturi@furnizor.example>", "Factura FF-2026-1182", "Atașat găsiți factura FF-2026-1182, scadentă la 30 de zile.", 4],
   [7, "ANAF <notificari@anaf.example>", "Notificare SPV", "Aveți un mesaj nou în Spațiul Privat Virtual.", 30],
   [2, "office@covertex.example", "Re: Ofertă folie 300 mp", "Bună ziua, atașat oferta solicitată.", 28],
+  [2, "office@covertex.example", "Re: Ofertă folie PVC 500 mp", "Bună ziua,\n\nVă trimitem oferta pentru 500 mp, livrare în Cluj în 3 zile lucrătoare.\n\nO zi bună,\nCovertex", 0.2],
 ];
+// Who the sample replies went to (the Sent folder shows the recipient).
+const sentTo: Record<string, string> = { "Re: Ofertă folie PVC 500 mp": "Ion Popescu <ion@client.example>" };
 const msgs: Msg[] = sample.map(([folder_id, from, subject, body, hoursAgo], i) => ({
-  id: i + 1, folder_id, from_addr: from, to_addr: accounts[Math.floor((folder_id - 1) / 3)].email, subject, body,
+  id: i + 1, folder_id, from_addr: from, to_addr: sentTo[subject] ?? accounts[Math.floor((folder_id - 1) / 3)].email, subject, body,
   date: new Date(now - hoursAgo * H).toISOString(), snippet: body.replace(/\s+/g, " ").slice(0, 120),
   has_attachments: subject.startsWith("Factura") ? 1 : 0, flagged: 0, is_read: 0, message_id: `<demo${i}@covertex>`,
 }));
@@ -122,9 +126,17 @@ export const api = {
     ids.forEach((id) => mine().set(id, new Date().toISOString()));
     return delay({ marked: ids.length });
   },
-  messages: (folderId: number, unread = false) => ok<MessageRow[]>(
-    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && !ignored(m) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
-      .map(({ body: _b, html: _h, att: _a, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, ...mk(m.id) }))),
+  messages: (folderId: number, unread = false, withSent = false) => {
+    const row = ({ body: _b, html: _h, att: _a, ...m }: (typeof msgs)[number]) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, ...mk(m.id) });
+    const list = msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && !ignored(m) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date));
+    // Like the server: with "Conversații", the replies sent from this mailbox join their threads.
+    const f = folders.find((x) => x.id === folderId);
+    const sentF = f && f.special_use !== "\\Sent" ? folders.find((x) => x.account_id === f.account_id && x.special_use === "\\Sent") : undefined;
+    const keys = new Set(list.map((m) => threadKey(m.subject)));
+    const sent = withSent && sentF ? msgs.filter((m) => m.folder_id === sentF.id && !myHidden().has(m.id) && keys.has(threadKey(m.subject))) : [];
+    return ok<MessageRow[]>([...list.map(row), ...sent.map((m) => ({ ...row(m), is_read: 1, sent: 1 }))]);
+  },
+  syncNow: () => delay({ sent: 0, finished: true, errors: [] as { name: string; last_error: string }[] }),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
     if (!mine().has(id)) mine().set(id, new Date().toISOString());

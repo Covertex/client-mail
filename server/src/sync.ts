@@ -108,8 +108,8 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
 
           const insert = db.prepare(
             `INSERT OR IGNORE INTO messages
-             (folder_id, uid, message_id, subject, from_addr, to_addr, date, snippet, has_attachments, flagged)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (folder_id, uid, message_id, subject, from_addr, to_addr, date, snippet, has_attachments, flagged, in_reply_to)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           let maxUid = folder.last_uid;
           const arrived: { uid: number; from: string; to: string; subject: string; date: string }[] = [];
@@ -120,7 +120,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
               insert.run(
                 folder.id, msg.uid, env?.messageId ?? null, env?.subject ?? "",
                 addr(env?.from), addr(env?.to), new Date(env?.date ?? Date.now()).toISOString(),
-                null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0
+                null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0, env?.inReplyTo ?? null
               );
               maxUid = Math.max(maxUid, msg.uid);
               arrived.push({ uid: msg.uid, from: addr(env?.from), to: addr(env?.to), subject: env?.subject ?? "", date: new Date(env?.date ?? Date.now()).toISOString() });
@@ -255,21 +255,30 @@ export async function loadAttachments(db: DB, messageId: number, indexes?: numbe
     .map(({ a, i }) => ({ index: i, filename: a.filename || `atasament-${i + 1}`, contentType: a.contentType, content: a.content }));
 }
 
+// All syncs run one after another (the timer, "Trimite/Primește", a just-sent mail),
+// so two passes never work on the same folder at the same time.
+let queue: Promise<unknown> = Promise.resolve();
+let pending = 0;
+export function runSync(db: DB, opts: { full: boolean; accountIds?: number[] }) {
+  pending++;
+  const run = queue.then(async () => {
+    const accounts = (db.prepare("SELECT * FROM accounts").all() as AccountRow[]).filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
+    for (const acc of accounts)
+      await syncAccount(db, acc, { inboxOnly: !opts.full }).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
+  }).finally(() => { pending--; });
+  queue = run.catch(() => {});
+  return run;
+}
+
 export function startSyncLoop(db: DB, intervalMs = 60_000, inboxMs = 15_000) {
-  let running = false;
   // Full sync (all folders) every intervalMs; in between, only the Inboxes, so new mail
   // and its unread count show up within seconds.
   let lastFull = 0;
-  const tick = async () => {
-    if (running) return;
-    running = true;
+  const tick = () => {
+    if (pending) return; // a pass is already running or waiting
     const full = Date.now() - lastFull >= intervalMs;
     if (full) lastFull = Date.now();
-    const accounts = db.prepare("SELECT * FROM accounts").all() as AccountRow[];
-    for (const acc of accounts) {
-      await syncAccount(db, acc, { inboxOnly: !full }).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
-    }
-    running = false;
+    void runSync(db, { full });
   };
   tick();
   const sweep = () => { try { sweepAttachments(db); } catch (e) { console.error("[attachments] sweep:", e); } };

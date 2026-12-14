@@ -5,7 +5,9 @@ const BASE = import.meta.env.VITE_API_URL ?? "";
 export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number; delimiter?: string | null; hidden?: boolean }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
 export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number; folder_id?: number;
-  categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string }
+  categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string;
+  // 1 for a reply sent from this mailbox, added to the list when "Conversații" is on.
+  sent?: number }
 export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; loading?: boolean }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
@@ -59,8 +61,10 @@ export const api = {
     call<{ token: string; name: string; isAdmin: boolean }>("/api/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   accounts: () => cached<Account[]>("accounts", "/api/accounts"),
   // Newest 200; "unread" filters on the server so older unread mails are found too.
-  messages: (folderId: number, unread = false) =>
-    cached<MessageRow[]>(`folder:${folderId}${unread ? ":u" : ""}`, `/api/folders/${folderId}/messages?limit=200${unread ? "&unread=1" : ""}`),
+  messages: (folderId: number, unread = false, withSent = false) =>
+    cached<MessageRow[]>(`folder:${folderId}${unread ? ":u" : ""}${withSent ? ":s" : ""}`, `/api/folders/${folderId}/messages?limit=200${unread ? "&unread=1" : ""}${withSent ? "&sent=1" : ""}`),
+  // "Trimite/Primește": send what is due and check every mailbox now.
+  syncNow: () => call<{ sent: number; finished: boolean; errors: { name: string; last_error: string }[] }>("/api/sync", { method: "POST", body: "{}" }),
   moreMessages: (folderId: number, before: string, unread = false) =>
     call<MessageRow[]>(`/api/folders/${folderId}/messages?limit=200&before=${encodeURIComponent(before)}${unread ? "&unread=1" : ""}`),
   readAll: (folderId: number) => call<{ marked: number }>(`/api/folders/${folderId}/read-all`, { method: "POST", body: "{}" }),
