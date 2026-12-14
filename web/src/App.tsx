@@ -6,6 +6,7 @@ import { AccountFolders, folderLabel } from "./Folders";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
 import { CategoryEditor, CategoryMenu, CategoryPills, Popover, RemindMenu, threadKey, type Category } from "./Marks";
 import { disablePush, enablePush, pushState } from "./Notify";
+import { AttachmentViewer, type ViewedAttachment } from "./AttachmentViewer";
 import { AddressInput, downloadAttachment, formatSize, readFile, type NewFile } from "./ComposeExtras";
 import { api, DEMO, flushOutbox, session, type Account, type Folder, type MessageFull, type Template, type MessageRow, type Scheduled, type SearchFilters } from "./backend";
 
@@ -286,6 +287,7 @@ export default function App() {
   // Personal views and marks (flag, categories, "amintește-mi"): only this colleague sees them.
   const [categories, setCategories] = useState<Category[]>([]);
   const [catEdit, setCatEdit] = useState(false);
+  const [viewing, setViewing] = useState<ViewedAttachment | null>(null);
   const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; category?: string }>(null);
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [expanded, setExpanded] = useState<string | null>(null);
@@ -763,8 +765,12 @@ export default function App() {
             {!!open.body?.attachments?.length && (
               <div className="att-list">
                 {open.body.attachments.map((a) => (
-                  <button key={a.index} className="att" title="Descarcă" onClick={() => void downloadAttachment(open.id, a.index, a.filename).catch((e) => setToast((e as Error).message))}>
-                    📎 {a.filename} <span className="muted">{formatSize(a.size)}</span></button>
+                  <span key={a.index} className="att att-pair">
+                    <button className="att-open" title="Deschide" onClick={() => setViewing({ messageId: open.id, ...a })}>
+                      📎 {a.filename} <span className="muted">{formatSize(a.size)}</span></button>
+                    <button className="att-dl" title="Deschide" onClick={() => setViewing({ messageId: open.id, ...a })}>👁 Deschide</button>
+                    <button className="att-dl" title="Descarcă" aria-label={`Descarcă ${a.filename}`} onClick={() => void downloadAttachment(open.id, a.index, a.filename).catch((e) => setToast((e as Error).message))}>⬇ Descarcă</button>
+                  </span>
                 ))}
               </div>
             )}
@@ -777,6 +783,7 @@ export default function App() {
       </article>
 
       </>}
+      {viewing && <AttachmentViewer att={viewing} onClose={() => setViewing(null)} />}
       {catEdit && <CategoryEditor initial={categories} onClose={() => setCatEdit(false)} onSave={async (l) => { await api.saveCategories(l); setCategories(await api.categories()); }} />}
       {draft && <Compose accounts={accounts} draft={draft} aiEnabled={aiEnabled} onClose={(r) => {
         setDraft(null);
