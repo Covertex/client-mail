@@ -107,7 +107,9 @@ export const api = {
   saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
   hideFolder: (folderId: number, hidden: boolean) => call("/api/me/hidden-folders", { method: "PUT", body: JSON.stringify({ folderId, hidden }) }),
   move: (ids: number[], folderId: number) => call<{ moved: number }>("/api/messages/move", { method: "POST", body: JSON.stringify({ ids, folderId }) }),
-  notInterested: (id: number) => call<{ moved: number; ids: number[]; sender: string; folder: { id: number; path: string; name: string }; ruleCreated: boolean }>(`/api/messages/${id}/not-interested`, { method: "POST", body: "{}" }),
+  notInterested: (id: number) => call<{ sender: string }>(`/api/messages/${id}/not-interested`, { method: "POST", body: "{}" }),
+  ignoredSenders: () => call<string[]>("/api/me/ignored-senders"),
+  unignoreSender: (sender: string) => call<{ ok: boolean }>("/api/me/ignored-senders/remove", { method: "POST", body: JSON.stringify({ sender }) }),
   createFolder: (accountId: number, name: string) => call<{ id: number; path: string; name: string }>(`/api/accounts/${accountId}/folders`, { method: "POST", body: JSON.stringify({ name }) }),
   templates: () => call<Template[]>("/api/templates"),
   saveTemplate: (name: string, html: string) => call<{ id: number }>("/api/templates", { method: "POST", body: JSON.stringify({ name, html }) }),
@@ -133,7 +135,7 @@ export interface SendMail {
   sendAt?: string;
 }
 export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
-export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; category?: string }
+export interface SearchFilters { q?: string; from?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }
 export interface Template { id: number; name: string; html: string; author: string | null }
 export interface Rule { id: number; account_id: number; field: "from" | "subject" | "to"; contains: string; folder_path: string; enabled: number }
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }

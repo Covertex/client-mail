@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { createFolder, loadAttachments, loadBody, moveMessages, syncAccount, type AccountRow } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
@@ -30,8 +30,6 @@ interface Opts {
   syncAccount?: typeof syncAccount;
   draftReply?: typeof draftReply;
 }
-
-export const NOT_INTERESTED = "Nu mă interesează";
 
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
 
@@ -190,7 +188,7 @@ export function buildApp(db: DB, opts: Opts) {
         q: z.string().max(200).default(""), from: z.string().max(200).default(""),
         after: z.string().max(30).default(""), before: z.string().max(30).default(""),
         attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
-        flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), category: z.string().max(60).default(""),
+        flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), ignored: z.coerce.number().default(0), category: z.string().max(60).default(""),
       }).parse(req.query);
       let ids = [...allowedAccounts(db, req.user.id)];
       if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
@@ -208,7 +206,7 @@ export function buildApp(db: DB, opts: Opts) {
       if (f.unread) where.push("r.message_id IS NULL");
       if (f.flagged) where.push("um.flagged = 1");
       if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
-      return queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed });
+      return queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored });
     });
 
     // Move to a folder / new folder: these change the real mailbox, for everyone.
@@ -221,34 +219,26 @@ export function buildApp(db: DB, opts: Opts) {
       if (!ids.length) return reply.code(400).send({ error: "Mailurile se pot muta doar în dosare ale aceluiași cont" });
       return { moved: await move(db, ids, m.folderId) };
     });
-    // "Nu mă interesează": read for me, moved (with the sender's other inbox mail) to the
-    // shared folder "Nu mă interesează", and a rule so the sender's future mail goes there
-    // too. The mail stays in the mailbox, so a colleague who cares can still find it.
-    // Any colleague with access may do it: the rule is narrow (one sender address, one
-    // fixed folder) and the admin sees and can delete it in Administrare > Reguli.
+    // "Nu mă interesează": personal, like "delete for me". The sender goes on this
+    // colleague's own list: his mail from that address (old and new, every account) leaves
+    // his inbox for his "Nu mă interesează" view and stops notifying him. The mailbox and
+    // the colleagues' view do not change.
     priv.post("/api/messages/:id/not-interested", async (req, reply) => {
       const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
       const acc = messageAccount(db, id);
       if (acc === undefined) return reply.code(404).send({ error: "Mesajul nu există" });
       if (!allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
-      const row = db.prepare("SELECT from_addr FROM messages WHERE id = ?").get(id) as { from_addr: string | null };
-      const from = (row.from_addr ?? "").match(/<([^>]+)>/)?.[1] ?? row.from_addr ?? "";
-      const sender = from.trim().toLowerCase();
+      const sender = senderAddress((db.prepare("SELECT from_addr FROM messages WHERE id = ?").get(id) as { from_addr: string | null }).from_addr);
       if (!/^[^\s@]+@[^\s@]+$/.test(sender)) return reply.code(400).send({ error: "Expeditorul nu are o adresă de mail validă" });
-
-      let folder = db.prepare("SELECT id, path, name FROM folders WHERE account_id = ? AND (name = ? COLLATE NOCASE OR path = ? COLLATE NOCASE) ORDER BY id LIMIT 1")
-        .get(acc, NOT_INTERESTED, NOT_INTERESTED) as { id: number; path: string; name: string } | undefined;
-      if (!folder) folder = await mkFolder(db, acc, NOT_INTERESTED);
-
       markRead(db, req.user.id, [id]);
-      const ids = (db.prepare(`SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
-        WHERE f.account_id = ? AND f.special_use = '\\Inbox' AND lower(m.from_addr) LIKE ?`).all(acc, `%${sender}%`) as { id: number }[]).map((r) => r.id);
-      if (!ids.includes(id)) ids.push(id);
-      const moved = await move(db, ids, folder.id);
-
-      const exists = db.prepare("SELECT 1 FROM rules WHERE account_id = ? AND field = 'from' AND lower(contains) = ? AND folder_path = ?").get(acc, sender, folder.path);
-      if (!exists) db.prepare("INSERT INTO rules (account_id, field, contains, folder_path, created_by) VALUES (?, 'from', ?, ?, ?)").run(acc, sender, folder.path, req.user.id);
-      return { moved, ids, sender, folder: { id: folder.id, path: folder.path, name: folder.name }, ruleCreated: !exists };
+      ignoreSender(db, req.user.id, sender, true);
+      return { sender };
+    });
+    priv.get("/api/me/ignored-senders", async (req) => ignoredSenders(db, req.user.id));
+    priv.post("/api/me/ignored-senders/remove", async (req) => {
+      const { sender } = z.object({ sender: z.string().trim().toLowerCase().min(3).max(300) }).parse(req.body);
+      ignoreSender(db, req.user.id, sender, false);
+      return { ok: true };
     });
     priv.post("/api/accounts/:id/folders", async (req, reply) => {
       const { id } = z.object({ id: z.coerce.number() }).parse(req.params);

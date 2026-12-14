@@ -25,8 +25,23 @@ export function wakeReminders(db: DB) {
   })();
 }
 
-const VISIBLE = `NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u)
-  AND NOT EXISTS (SELECT 1 FROM user_marks s WHERE s.message_id = m.id AND s.user_id = @u AND s.remind_at IS NOT NULL)`;
+// Mail from a sender on the colleague's "Nu mă interesează" list ("Name <addr>" or a bare address).
+const IGNORED = `EXISTS (SELECT 1 FROM ignored_senders i WHERE i.user_id = @u
+  AND (lower(trim(m.from_addr)) = i.sender OR instr(lower(m.from_addr), '<' || i.sender || '>') > 0))`;
+const NOT_HIDDEN = "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u)";
+const VISIBLE = `${NOT_HIDDEN}
+  AND NOT EXISTS (SELECT 1 FROM user_marks s WHERE s.message_id = m.id AND s.user_id = @u AND s.remind_at IS NOT NULL)
+  AND NOT ${IGNORED}`;
+
+export const senderAddress = (from: string | null) => ((from ?? "").match(/<([^>]+)>/)?.[1] ?? from ?? "").trim().toLowerCase();
+
+export function ignoreSender(db: DB, userId: number, sender: string, ignored: boolean) {
+  if (ignored) db.prepare("INSERT OR IGNORE INTO ignored_senders (user_id, sender) VALUES (?, ?)").run(userId, sender);
+  else db.prepare("DELETE FROM ignored_senders WHERE user_id = ? AND sender = ?").run(userId, sender);
+}
+export function ignoredSenders(db: DB, userId: number) {
+  return (db.prepare("SELECT sender FROM ignored_senders WHERE user_id = ? ORDER BY sender").all(userId) as { sender: string }[]).map((r) => r.sender);
+}
 
 export function unreadCounts(db: DB, userId: number) {
   wakeReminders(db);
@@ -43,10 +58,10 @@ export function unreadCounts(db: DB, userId: number) {
 }
 
 // One query for every list (folder, search, flagged, snoozed, category).
-export function queryMessages(db: DB, userId: number, where: string[], params: Record<string, unknown>, limit = 200, opts: { snoozed?: boolean } = {}) {
+export function queryMessages(db: DB, userId: number, where: string[], params: Record<string, unknown>, limit = 200, opts: { snoozed?: boolean; ignored?: boolean } = {}) {
   wakeReminders(db);
-  const visible = opts.snoozed
-    ? "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u) AND um.remind_at IS NOT NULL"
+  const visible = opts.snoozed ? `${NOT_HIDDEN} AND um.remind_at IS NOT NULL`
+    : opts.ignored ? `${NOT_HIDDEN} AND ${IGNORED}`
     : VISIBLE;
   return db
     .prepare(
