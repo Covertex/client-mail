@@ -94,6 +94,34 @@ function DeleteButton({ onConfirm }: { onConfirm: () => Promise<void> }) {
     : <button onClick={() => setArmed(true)}>Șterge</button>;
 }
 
+// Which mail account's logo shows in the top bar and on the login page.
+function BrandSettings() {
+  const [info, setInfo] = useState<{ accountId: number | null; accounts: { id: number; name: string }[] } | null>(null);
+  const [v, setV] = useState(0); const [err, setErr] = useState("");
+  const load = () => api.admin.brand().then(setInfo).catch((e) => setErr(e.message));
+  useEffect(() => { void load(); }, []);
+  if (!info) return null;
+  return (
+    <section>
+      <div className="sec-head"><h3>Logo aplicație</h3></div>
+      <p className="muted">Logoul din bara de sus și de la intrare. Se ia din semnătura contului de mail ales.</p>
+      <div className="form">
+        <label>Logo din contul{" "}
+          <select value={info.accountId ?? ""} onChange={async (e) => {
+            try { await api.admin.setBrand(e.target.value ? Number(e.target.value) : null); await load(); setV((x) => x + 1); }
+            catch (x) { setErr((x as Error).message); }
+          }}>
+            <option value="">Automat (Covertex)</option>
+            {info.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+          </select>
+        </label>
+        <img className="mini-logo" src={`/api/brand/logo?v=${v}`} alt="" />
+        {err && <p className="error">{err}</p>}
+      </div>
+    </section>
+  );
+}
+
 function AiSettings() {
   const [info, setInfo] = useState<{ configured: boolean; keyHint: string | null; model: string } | null>(null);
   const [key, setKey] = useState(""); const [err, setErr] = useState("");
@@ -278,6 +306,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
 
       <ReadBefore accounts={data.accounts} />
 
+      <BrandSettings />
       <AiSettings />
     </div>
   );
