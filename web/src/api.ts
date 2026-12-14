@@ -113,7 +113,8 @@ export const api = {
   editScheduled: (id: number) => call<SendMail>(`/api/scheduled/${id}/edit`, { method: "POST", body: "{}" }),
   marks: (ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) =>
     call("/api/messages/marks", { method: "POST", body: JSON.stringify({ ids, ...m }) }),
-  categories: () => call<{ name: string; color: string }[]>("/api/me/categories"),
+  // Saved on the device too, so the sidebar categories don't vanish when one load fails.
+  categories: () => cached<{ name: string; color: string }[]>("categories", "/api/me/categories").then((r) => r.data),
   saveCategories: (list: { name: string; color: string }[]) => call("/api/me/categories", { method: "PUT", body: JSON.stringify(list) }),
   hideFolder: (folderId: number, hidden: boolean) => call("/api/me/hidden-folders", { method: "PUT", body: JSON.stringify({ folderId, hidden }) }),
   move: (ids: number[], folderId: number) => call<{ moved: number }>("/api/messages/move", { method: "POST", body: JSON.stringify({ ids, folderId }) }),
