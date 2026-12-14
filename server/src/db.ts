@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_folder_date ON messages(folder_id, date DESC);
 
--- Which shared mailboxes each colleague may see. Admins see all of them.
+-- Which shared mailboxes each colleague may see (admins too; they pick theirs like everyone else).
 CREATE TABLE IF NOT EXISTS user_accounts (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -220,5 +220,17 @@ export function openDb(file: string): DB {
     const best = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
     if (best) db.prepare("UPDATE accounts SET signature = ?").run(best[0]);
   }
+  // Admins used to see every mailbox automatically. Now they choose theirs too, so on the
+  // first start after the change, existing admins keep seeing all the current mailboxes.
+  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'admin_accounts_migrated'").get()) {
+    db.transaction(() => {
+      db.exec("INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT u.id, a.id FROM users u, accounts a WHERE u.is_admin = 1");
+      db.prepare("INSERT INTO settings (key, value) VALUES ('admin_accounts_migrated', '1')").run();
+    })();
+  }
+  // A newly added mailbox shows up for every admin (who can untick it in Administrare).
+  db.exec(`CREATE TRIGGER IF NOT EXISTS new_account_to_admins AFTER INSERT ON accounts BEGIN
+    INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT id, NEW.id FROM users WHERE is_admin = 1;
+  END`);
   return db;
 }

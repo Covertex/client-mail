@@ -67,16 +67,14 @@ function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser
       <label>Nume <input required value={u.display_name} onChange={(e) => setU({ ...u, display_name: e.target.value })} /></label>
       <label>Utilizator <input required value={u.username} onChange={(e) => setU({ ...u, username: e.target.value })} autoComplete="off" /></label>
       <label>Parolă <input type="password" required={!initial} minLength={6} value={u.password ?? ""} onChange={(e) => setU({ ...u, password: e.target.value })} placeholder={initial ? "neschimbată" : "minim 6 caractere"} autoComplete="new-password" /></label>
-      <label className="check"><input type="checkbox" checked={u.is_admin} onChange={(e) => setU({ ...u, is_admin: e.target.checked })} /> Administrator (vede toate conturile și poate face setări)</label>
-      {!u.is_admin && (
-        <fieldset>
-          <legend>Are acces la</legend>
-          {accounts.map((a) => (
-            <label key={a.id} className="check"><input type="checkbox" checked={u.accountIds.includes(a.id)} onChange={() => toggle(a.id)} /> {a.name} <span className="muted">{a.email}</span></label>
-          ))}
-          {!accounts.length && <p className="muted">Adăugați întâi conturile de mail.</p>}
-        </fieldset>
-      )}
+      <label className="check"><input type="checkbox" checked={u.is_admin} onChange={(e) => setU({ ...u, is_admin: e.target.checked, accountIds: e.target.checked && !u.accountIds.length ? accounts.map((a) => a.id) : u.accountIds })} /> Administrator (poate face setări și administra toate conturile)</label>
+      <fieldset>
+        <legend>{u.is_admin ? "Vede în căsuța de mail" : "Are acces la"}</legend>
+        {accounts.map((a) => (
+          <label key={a.id} className="check"><input type="checkbox" checked={u.accountIds.includes(a.id)} onChange={() => toggle(a.id)} /> {a.name} <span className="muted">{a.email}</span></label>
+        ))}
+        {!accounts.length && <p className="muted">Adăugați întâi conturile de mail.</p>}
+      </fieldset>
       <SignatureFields value={u.signature ?? { ...emptySignature, name: u.display_name }} onChange={(signature) => setU({ ...u, signature })} />
       {err && <p className="error">{err}</p>}
       <div className="row-btns"><button type="button" onClick={onCancel}>Renunță</button><button className="primary">Salvează</button></div>
@@ -261,7 +259,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
             {data.users.map((u) => (
               <tr key={u.id}>
                 <td>{u.display_name}</td><td>{u.username}</td>
-                <td>{u.is_admin ? <b>Toate (administrator)</b> : u.accountIds.map(accName).filter(Boolean).join(", ") || <span className="muted">niciun cont</span>}</td>
+                <td>{u.is_admin && <b>Administrator · </b>}{u.accountIds.length === data.accounts.length && data.accounts.length ? "toate conturile" : u.accountIds.map(accName).filter(Boolean).join(", ") || <span className="muted">niciun cont</span>}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditUser(u)}>Modifică</button>
                   <DeleteButton onConfirm={async () => { try { await api.admin.deleteUser(u.id); await load(); } catch (e) { setErr((e as Error).message); } }} />

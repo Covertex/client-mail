@@ -27,6 +27,9 @@ switch (cmd) {
     if (!pass) { console.error("Lipsește parola"); process.exit(1); }
     db.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES (?, ?, ?, ?)")
       .run(a[0].toLowerCase(), a[1], bcrypt.hashSync(pass, 10), cmd === "add-admin" ? 1 : 0);
+    // A new admin starts out seeing every mailbox; it can untick some in Administrare.
+    if (cmd === "add-admin")
+      db.prepare("INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT u.id, a.id FROM users u, accounts a WHERE u.username = ?").run(a[0].toLowerCase());
     console.log(`Utilizator adăugat: ${a[0]}`);
     break;
   }

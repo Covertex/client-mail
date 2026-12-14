@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
+import { tmpdir } from "node:os";
 import bcrypt from "bcryptjs";
 import { openDb, type DB } from "../src/db.js";
 import { buildApp } from "../src/app.js";
@@ -74,5 +75,46 @@ describe("acces pe conturi de mail", () => {
     const body = (await app.inject({ url: "/api/admin/overview", headers: h(admin) })).body;
     expect(body).not.toContain("secret");
     expect(body).not.toContain("password");
+  });
+});
+
+describe("adminul își alege conturile", () => {
+  it("vede implicit toate conturile, dar poate debifa unele; tot le administrează", async () => {
+    const admin = await login("marius");
+    const [x, y, z] = await setupMailboxes(admin);
+    const names = async () => (await app.inject({ url: "/api/accounts", headers: h(admin) })).json().map((a: any) => a.name);
+    expect((await names()).length).toBe(5);
+
+    const me = db.prepare("SELECT id FROM users WHERE username = 'marius'").get() as { id: number };
+    const r = await app.inject({ method: "PUT", url: `/api/admin/users/${me.id}`, headers: h(admin),
+      payload: { username: "marius", display_name: "Marius", is_admin: true, accountIds: [x, y] } });
+    expect(r.statusCode).toBe(200);
+    expect(await names()).toEqual(["x", "y"]);
+
+    // Hidden mailbox: no mail, but still listed in Administrare.
+    const zf = (db.prepare("SELECT id FROM folders WHERE account_id = ?").get(z) as { id: number }).id;
+    expect((await app.inject({ url: `/api/folders/${zf}/messages`, headers: h(admin) })).statusCode).toBe(403);
+    const ov = (await app.inject({ url: "/api/admin/overview", headers: h(admin) })).json();
+    expect(ov.accounts.length).toBe(5);
+    expect(ov.users.find((u: any) => u.username === "marius").accountIds.sort()).toEqual([x, y].sort());
+
+    // A mailbox added later appears for the admin.
+    await app.inject({ method: "POST", url: "/api/admin/accounts", headers: h(admin),
+      payload: { name: "nou", email: "nou@covertex.ro", imap_host: "h", smtp_host: "h", password: "p" } });
+    expect(await names()).toEqual(["nou", "x", "y"]);
+  });
+
+  it("la actualizare, adminii existenți păstrează toate conturile", () => {
+    const file = `${tmpdir()}/mig-${Date.now()}.db`;
+    const d1 = openDb(file);
+    d1.prepare("INSERT INTO users (username, display_name, password_hash, is_admin) VALUES ('a','A','x',1), ('b','B','x',0)").run();
+    d1.exec("DROP TRIGGER new_account_to_admins; DELETE FROM settings WHERE key = 'admin_accounts_migrated'");
+    d1.prepare("INSERT INTO accounts (name, email, imap_host, smtp_host, username, password_enc) VALUES ('m','m@x','h','h','m','p'), ('n','n@x','h','h','n','p')").run();
+    d1.close();
+    const d2 = openDb(file);
+    const count = (u: string) => (d2.prepare("SELECT COUNT(*) c FROM user_accounts ua JOIN users us ON us.id = ua.user_id WHERE us.username = ?").get(u) as { c: number }).c;
+    expect(count("a")).toBe(2);
+    expect(count("b")).toBe(0);
+    d2.close();
   });
 });
