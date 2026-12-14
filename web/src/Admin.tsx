@@ -241,7 +241,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
                 <td className={a.last_error ? "error" : "muted"}>{a.last_error ? `Eroare: ${a.last_error}` : a.last_sync_at ? "Sincronizat" : "În așteptare"}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditAcc(a)}>Modifică</button>
-                  <DeleteButton onConfirm={async () => { await api.admin.deleteAccount(a.id); await load(); }} />
+                  <DeleteButton onConfirm={async () => { try { await api.admin.deleteAccount(a.id); await load(); } catch (e) { setErr((e as Error).message); } }} />
                 </td>
               </tr>
             ))}

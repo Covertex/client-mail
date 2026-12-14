@@ -531,7 +531,11 @@ export function buildApp(db: DB, opts: Opts) {
 
       adm.delete("/api/admin/accounts/:id", async (req) => {
         const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
-        db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+        // Mails still waiting in the outbox for this account can no longer be sent.
+        db.transaction(() => {
+          db.prepare("DELETE FROM outbox WHERE account_id = ?").run(id);
+          db.prepare("DELETE FROM accounts WHERE id = ?").run(id);
+        })();
         return { ok: true };
       });
 
