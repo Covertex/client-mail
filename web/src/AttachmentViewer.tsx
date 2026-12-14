@@ -133,6 +133,19 @@ function HtmlPreview({ blob }: { blob: Blob }) {
   return <iframe className="viewer-frame" sandbox="" srcDoc={s.value ?? ""} title="Previzualizare" />;
 }
 
+// The one-file demo build inlines the pdf.js worker as a data: URL, which strict
+// pages refuse to start; a blob: URL of the same code is allowed.
+let workerBlobUrl: string | null = null;
+function workerUrl(src: string) {
+  if (!src.startsWith("data:")) return src;
+  if (!workerBlobUrl) {
+    const [head, body] = src.split(",", 2);
+    const code = head.endsWith(";base64") ? new TextDecoder().decode(Uint8Array.from(atob(body), (c) => c.charCodeAt(0))) : decodeURIComponent(body);
+    workerBlobUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+  }
+  return workerBlobUrl;
+}
+
 // PDF pages drawn with pdf.js, so they show the same on Windows, Android and iPhone.
 function PdfPreview({ blob }: { blob: Blob }) {
   const box = useRef<HTMLDivElement>(null);
@@ -143,7 +156,7 @@ function PdfPreview({ blob }: { blob: Blob }) {
     let doc: { destroy: () => Promise<void> } | null = null;
     (async () => {
       const pdfjs = await import("pdfjs-dist");
-      pdfjs.GlobalWorkerOptions.workerSrc = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+      pdfjs.GlobalWorkerOptions.workerSrc = workerUrl((await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default);
       const task = pdfjs.getDocument({ data: new Uint8Array(await blob.arrayBuffer()) });
       doc = task;
       const pdf = await task.promise;
