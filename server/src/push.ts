@@ -1,6 +1,7 @@
 import webpush from "web-push";
 import type { DB } from "./db.js";
 import { allowedAccounts } from "./access.js";
+import { ignoredSenders, senderAddress } from "./readstate.js";
 
 // Notifications for new mail on PC and phone (Web Push). The keys are created once
 // and kept in the database.
@@ -24,11 +25,16 @@ export async function notifyNewMail(db: DB, accountId: number, mails: { from: st
   const acc = db.prepare("SELECT name FROM accounts WHERE id = ?").get(accountId) as { name: string } | undefined;
   const subs = db.prepare("SELECT endpoint, user_id, keys FROM push_subs").all() as { endpoint: string; user_id: number; keys: string }[];
   const name = (a: string) => a.replace(/<.*>/, "").replace(/"/g, "").trim() || a;
-  const payload = JSON.stringify(mails.length === 1
-    ? { title: `${name(mails[0].from)} · ${acc?.name ?? ""}`, body: mails[0].subject || "(fără subiect)", tag: `acc${accountId}` }
-    : { title: `${mails.length} mailuri noi · ${acc?.name ?? ""}`, body: mails.slice(0, 3).map((m) => `${name(m.from)}: ${m.subject}`).join("\n"), tag: `acc${accountId}` });
+  const payloadFor = (list: typeof mails) => JSON.stringify(list.length === 1
+    ? { title: `${name(list[0].from)} · ${acc?.name ?? ""}`, body: list[0].subject || "(fără subiect)", tag: `acc${accountId}` }
+    : { title: `${list.length} mailuri noi · ${acc?.name ?? ""}`, body: list.slice(0, 3).map((m) => `${name(m.from)}: ${m.subject}`).join("\n"), tag: `acc${accountId}` });
   for (const s of subs) {
     if (!allowedAccounts(db, s.user_id).has(accountId)) continue;
+    // Nothing for senders this colleague marked "Nu mă interesează".
+    const ignored = new Set(ignoredSenders(db, s.user_id));
+    const mine = mails.filter((m) => !ignored.has(senderAddress(m.from)));
+    if (!mine.length) continue;
+    const payload = payloadFor(mine);
     try {
       await send({ endpoint: s.endpoint, keys: JSON.parse(s.keys) }, payload, { vapidDetails: { subject: "mailto:noreply@localhost", ...keys }, TTL: 3600 });
     } catch (e) {

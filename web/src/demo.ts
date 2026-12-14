@@ -85,6 +85,10 @@ const mk = (id: number): Mk => myMarks().get(id) ?? { flagged: 0, categories: ""
 const snoozed = (id: number) => { const m = myMarks().get(id); if (m?.remind_at && m.remind_at <= new Date().toISOString()) { m.remind_at = null; m.reminded = 1; mine().delete(id); } return !!myMarks().get(id)?.remind_at; };
 const catsBy = new Map<string, { name: string; color: string }[]>();
 const myHidden = () => { const k = current ?? ""; if (!hiddenBy.has(k)) hiddenBy.set(k, new Set()); return hiddenBy.get(k)!; };
+const ignoredBy = new Map<string, Set<string>>();
+const myIgnored = () => { const k = current ?? ""; if (!ignoredBy.has(k)) ignoredBy.set(k, new Set()); return ignoredBy.get(k)!; };
+const addrOf = (from: string) => (from.match(/<([^>]+)>/)?.[1] ?? from).trim().toLowerCase();
+const ignored = (m: { from_addr: string }) => myIgnored().has(addrOf(m.from_addr));
 const mine = () => { const k = current ?? ""; if (!reads.has(k)) reads.set(k, new Map()); return reads.get(k)!; };
 const ok = <T>(data: T) => delay({ data, offline: false });
 
@@ -109,7 +113,7 @@ export const api = {
   }).map((a) => ({
     ...a, last_error: me()?.is_admin && a.id === 3 ? demoErr : null,
     folders: folders.filter((f) => f.account_id === a.id).map((f) => ({
-      ...f, delimiter: "/", hidden: myHiddenFolders().has(f.id), unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !mine().has(m.id) && !myHidden().has(m.id)).length,
+      ...f, delimiter: "/", hidden: myHiddenFolders().has(f.id), unread: msgs.filter((m) => m.folder_id === f.id && !snoozed(m.id) && !ignored(m) && !mine().has(m.id) && !myHidden().has(m.id)).length,
     })),
   }))),
   moreMessages: async () => delay([] as MessageRow[]),
@@ -119,7 +123,7 @@ export const api = {
     return delay({ marked: ids.length });
   },
   messages: (folderId: number, unread = false) => ok<MessageRow[]>(
-    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
+    msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && !ignored(m) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date))
       .map(({ body: _b, html: _h, att: _a, ...m }) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, ...mk(m.id) }))),
   message(id: number) {
     const m = msgs.find((x) => x.id === id)!;
@@ -203,20 +207,12 @@ export const api = {
     return delay({ moved: n });
   },
   async notInterested(id: number) {
-    const NAME = "Nu mă interesează";
-    const m = msgs.find((x) => x.id === id)!;
-    const acc = folders.find((f) => f.id === m.folder_id)!.account_id;
-    const sender = (m.from_addr.match(/<([^>]+)>/)?.[1] ?? m.from_addr).trim().toLowerCase();
-    let f = folders.find((x) => x.account_id === acc && x.name === NAME);
-    if (!f) { f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: acc, name: NAME, path: NAME, special_use: null as string | null }; folders.push(f); }
-    const inbox = folders.find((x) => x.account_id === acc && x.special_use === "\\Inbox")?.id;
-    const ids = msgs.filter((x) => x.id === id || (x.folder_id === inbox && x.from_addr.toLowerCase().includes(sender))).map((x) => x.id);
-    await this.setRead([id], true);
-    for (const x of msgs) if (ids.includes(x.id)) x.folder_id = f.id;
-    const ruleCreated = !rules.some((r) => r.account_id === acc && r.contains === sender && r.folder_path === f!.path);
-    if (ruleCreated) rules.push({ id: rules.length + 1, account_id: acc, field: "from", contains: sender, folder_path: f.path, enabled: 1 });
-    return delay({ moved: ids.length, ids, sender, folder: { id: f.id, path: f.path, name: f.name }, ruleCreated });
+    const sender = addrOf(msgs.find((x) => x.id === id)!.from_addr);
+    mine().set(id, new Date().toISOString()); myIgnored().add(sender);
+    return delay({ sender });
   },
+  ignoredSenders: async () => delay([...myIgnored()]),
+  async unignoreSender(sender: string) { myIgnored().delete(sender); return delay({ ok: true }); },
   async createFolder(accountId: number, name: string) {
     const f = { id: Math.max(...folders.map((x) => x.id)) + 1, account_id: accountId, name, path: name, special_use: null as string | null };
     folders.push(f); return delay(f);
@@ -239,6 +235,7 @@ export const api = {
       const fo = folders.find((x) => x.id === m.folder_id)!;
       if (!allowed().has(fo.account_id) || myHidden().has(m.id)) return false;
       if (f.snoozed ? !snoozed(m.id) : snoozed(m.id)) return false;
+      if (!f.snoozed && (f.ignored ? !ignored(m) : ignored(m))) return false;
       if (f.flagged && !mk(m.id).flagged) return false;
       if (f.category && !mk(m.id).categories.split(",").includes(f.category)) return false;
       if (f.accountId && fo.account_id !== f.accountId) return false;

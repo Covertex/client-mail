@@ -88,6 +88,16 @@ CREATE TABLE IF NOT EXISTS hidden (
   PRIMARY KEY (user_id, message_id)
 );
 
+-- "Nu mă interesează": a colleague's own list of senders whose mail goes to his
+-- personal "Nu mă interesează" view (all accounts) instead of his inbox. The mail
+-- stays in the mailbox and colleagues still see it as before.
+CREATE TABLE IF NOT EXISTS ignored_senders (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sender TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, sender)
+);
+
 -- "Citite până la": mail older than the cutoff counts as read for everyone,
 -- including colleagues added later and old mail that syncs later.
 CREATE TABLE IF NOT EXISTS read_cutoffs (
