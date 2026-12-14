@@ -39,7 +39,7 @@ const now = Date.now();
 const H = 3_600_000;
 type Msg = MessageRow & { folder_id: number; body: string; html?: string; message_id: string; att?: { index: number; filename: string; contentType: string; size: number }[] };
 let outboxSeq = 0;
-const outbox: (Scheduled & { owner: string; deliver: () => void })[] = [];
+const outbox: (Scheduled & { owner: string; deliver: () => void; mail: SendMail })[] = [];
 setInterval(() => { const now = new Date().toISOString(); for (const o of [...outbox]) if (o.send_at <= now) { outbox.splice(outbox.indexOf(o), 1); o.deliver(); } }, 1000);
 const sample: [number, string, string, string, number][] = [
   [1, "Ion Popescu <ion@client.example>", "Ofertă folie PVC 500 mp", "Bună ziua,\n\nAș dori o ofertă pentru 500 mp de folie PVC transparentă, 0,5 mm, livrare în Cluj.\n\nMulțumesc,\nIon Popescu", 0.3],
@@ -176,14 +176,24 @@ export const api = {
     // Like the real server: wait 10 s (or until the scheduled time) so it can be cancelled.
     const id = ++outboxSeq;
     const sendAt = mail.sendAt ?? new Date(Date.now() + 10_000).toISOString();
-    outbox.push({ id, account_id: mail.accountId, to_addr: mail.to, subject: mail.subject, send_at: sendAt, status: "waiting", error: null, owner: current ?? "", deliver });
+    outbox.push({ id, account_id: mail.accountId, to_addr: mail.to, subject: mail.subject, send_at: sendAt, status: "waiting", error: null, owner: current ?? "", deliver, mail });
     return delay({ queued: false, scheduledId: id, sendAt, undoable: !mail.sendAt });
   },
-  scheduled: () => delay(outbox.filter((o) => o.owner === current).map(({ deliver: _d, owner: _o, ...o }) => o)),
+  scheduled: () => delay(outbox.filter((o) => o.owner === current).map(({ deliver: _d, owner: _o, mail: _m, ...o }) => o)),
   async cancelScheduled(id: number) {
     const i = outbox.findIndex((o) => o.id === id);
     if (i < 0) throw new Error("Mesajul a plecat deja");
     outbox.splice(i, 1); return delay({ ok: true });
+  },
+  async sendScheduledNow(id: number) {
+    const o = outbox.find((x) => x.id === id);
+    if (!o) throw new Error("Mesajul a plecat deja");
+    o.send_at = new Date().toISOString(); return delay({ ok: true });
+  },
+  async editScheduled(id: number) {
+    const i = outbox.findIndex((o) => o.id === id);
+    if (i < 0) throw new Error("Mesajul a plecat deja");
+    const [o] = outbox.splice(i, 1); return delay(o.mail);
   },
   async marks(ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) {
     for (const id of ids) {

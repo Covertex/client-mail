@@ -58,6 +58,24 @@ describe("trimitere", () => {
     expect((await app.inject({ url: "/api/scheduled", headers: h(ana) })).json()).toHaveLength(0);
   });
 
+  it("„Trimite acum” și „Editează” pe un mesaj programat, doar pentru autor", async () => {
+    const ana = await login("ana"); const marius = await login("marius");
+    const mk = async (subject: string) => (await app.inject({ method: "POST", url: "/api/send", headers: h(ana), payload: {
+      accountId: 1, to: "c@d.ro", subject, text: "t", html: "<p>corp</p>", sendAt: "2030-01-01T08:00:00.000Z",
+      attachments: [{ filename: "poza.png", contentType: "image/png", data: "UE5H" }] } })).json().scheduledId as number;
+    const a = await mk("Acum"); const b = await mk("De editat");
+    expect((await app.inject({ method: "POST", url: `/api/scheduled/${a}/now`, headers: h(marius) })).statusCode).toBe(409);
+    expect((await app.inject({ method: "POST", url: `/api/scheduled/${a}/now`, headers: h(ana) })).statusCode).toBe(200);
+    await flush();
+    expect(sendMail).toHaveBeenCalledTimes(1);
+    expect((sendMail.mock.calls[0][2] as any).subject).toBe("Acum");
+    expect((await app.inject({ method: "POST", url: `/api/scheduled/${b}/edit`, headers: h(marius) })).statusCode).toBe(409);
+    const e = (await app.inject({ method: "POST", url: `/api/scheduled/${b}/edit`, headers: h(ana) })).json();
+    expect(e).toMatchObject({ subject: "De editat", to: "c@d.ro", html: "<p>corp</p>", attachments: [{ filename: "poza.png" }] });
+    expect((await app.inject({ url: "/api/scheduled", headers: h(ana) })).json()).toHaveLength(0);
+    expect((await app.inject({ method: "POST", url: `/api/scheduled/${b}/edit`, headers: h(ana) })).statusCode).toBe(409);
+  });
+
   it("nu se pot redirecționa atașamente din conturi fără acces", async () => {
     const ana = await login("ana");
     expect((await app.inject({ method: "POST", url: "/api/send", headers: h(ana), payload: { accountId: 1, to: "c@d.ro", subject: "s", forwardFrom: { messageId: 2, indexes: [0] } } })).statusCode).toBe(403);

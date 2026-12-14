@@ -103,6 +103,8 @@ export const api = {
   },
   scheduled: () => call<Scheduled[]>("/api/scheduled"),
   cancelScheduled: (id: number) => call(`/api/scheduled/${id}`, { method: "DELETE", body: "{}" }),
+  sendScheduledNow: (id: number) => call(`/api/scheduled/${id}/now`, { method: "POST", body: "{}" }),
+  editScheduled: (id: number) => call<SendMail>(`/api/scheduled/${id}/edit`, { method: "POST", body: "{}" }),
   marks: (ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) =>
     call("/api/messages/marks", { method: "POST", body: JSON.stringify({ ids, ...m }) }),
   categories: () => call<{ name: string; color: string }[]>("/api/me/categories"),

@@ -171,12 +171,22 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .filters label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .filters label.check { justify-content: flex-start; }
 .row-where { font-size: 11px; color: #777; margin-top: 2px; }
-.sched-link { font-size: 12px; color: #8a5a00; margin-bottom: 4px; }
-.sched { background: #fff8e6; border-radius: 6px; padding: 6px; margin: 0 6px 8px; font-size: 12px; }
-.sched-row { display: flex; gap: 6px; align-items: flex-start; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid #f0e2bf; }
-.sched-row button { font-size: 11px; padding: 2px 6px; }
+button.ghost.sched-link { font-size: 12px; color: #8a5a00; background: #fff4d6; border-radius: 12px; padding: 2px 10px; margin-right: auto; white-space: nowrap; }
+.sched-panel { background: #fff; width: min(640px, 100%); max-height: min(80vh, 100%); overflow: auto; padding: 16px; border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
+.sched-list { list-style: none; margin: 0; padding: 0; }
+.sched-item { padding: 10px 2px; border-bottom: 1px solid var(--line); min-width: 0; }
+.sched-item:last-child { border-bottom: none; }
+.sched-item.failed { background: #fff4f4; }
+.sched-subject { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sched-meta { color: #616161; font-size: 12px; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sched-meta .error { white-space: normal; }
+.sched-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sched-btns button { font-size: 13px; padding: 4px 10px; }
+@media (max-width: 800px) {
+  .sched-panel { border-radius: 0; height: 100vh; max-height: 100vh; width: 100%; }
+  .sched-btns button { flex: 1; padding: 8px 6px; }
+}
 .overlay { z-index: 100; }
-.sched-row > div { min-width: 0; overflow-wrap: anywhere; }
 .compose label.check { display: inline-flex; grid-template-columns: none; }
 .pills { display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 3px 0; }
 .pill { color: #fff; font-size: 11px; padding: 1px 7px; border-radius: 10px; }
