@@ -320,7 +320,7 @@ let demoAiKey: string | null = "demo";
   ai: () => delay({ configured: !!demoAiKey, keyHint: demoAiKey ? "…demo" : null, model: "claude-opus-5-5" }),
   setAiKey: async (k: string | null) => { demoAiKey = k; return delay({}); },
   overview: () => delay({
-    accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_error: null, signature: companies[a.id] ? { ...companies[a.id]! } : null })),
+    accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_sync_ms: 1500 + a.id * 700, last_error: null, signature: companies[a.id] ? { ...companies[a.id]! } : null })),
     users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds], signature: u.signature ? { ...u.signature } : null })),
   }),
   async saveAccount(a: AccountInput, id?: number) {

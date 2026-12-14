@@ -210,6 +210,8 @@ export function openDb(file: string): DB {
   // Company part of the signature, per mail account. On first start, the company details
   // colleagues already had in their own signatures are copied to every account.
   const acols = new Set((db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name));
+  // How long the last full sync of the account took (shown in Administrare, to spot slow servers).
+  if (!acols.has("last_sync_ms")) db.exec("ALTER TABLE accounts ADD COLUMN last_sync_ms INTEGER");
   if (!acols.has("signature")) {
     db.exec("ALTER TABLE accounts ADD COLUMN signature TEXT");
     const counts = new Map<string, number>();

@@ -29,9 +29,9 @@ export function imapClient(acc: AccountRow) {
     port: acc.imap_port,
     secure: true,
     auth: { user: acc.username, pass: decrypt(acc.password_enc) },
-    // Node tries each address of the server (IPv6 and IPv4) but gives up on one after
-    // only 250 ms by default; a slow mail server then fails with an empty "AggregateError".
-    tls: { autoSelectFamilyAttemptTimeout: 5000 } as Record<string, unknown>,
+    // IPv4 only: Node otherwise tries IPv6 and IPv4 one after another, waiting on an
+    // address the VPS can't reach (slow) or giving up on a slow server ("AggregateError").
+    tls: { family: 4 } as Record<string, unknown>,
     logger: false,
   });
 }
@@ -99,6 +99,7 @@ async function applyRules(db: DB, client: ImapFlow, accountId: number, folderId:
 // onProgress(done, total) reports folders checked so far, for the "Trimite/Primește" percent.
 export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: boolean; onProgress?: (done: number, total: number) => void } = {}) {
   const client = imapClient(acc);
+  const started = Date.now();
   try {
     await client.connect();
     const boxes = await client.list();
@@ -194,8 +195,10 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
     opts.onProgress?.(wanted.length, wanted.length);
     applyCutoffsToNewMail(db, acc.id);
     if (opts.inboxOnly) return; // keep the full sync's error list
-    db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_error = ? WHERE id = ?")
-      .run(failed.length ? `Unele dosare nu s-au putut citi: ${failed.join("; ").slice(0, 500)}` : null, acc.id);
+    const ms = Date.now() - started;
+    if (ms > 20_000) console.warn(`[sync] ${acc.email}: sincronizare lentă, ${Math.round(ms / 1000)} s`);
+    db.prepare("UPDATE accounts SET last_sync_at = datetime('now'), last_sync_ms = ?, last_error = ? WHERE id = ?")
+      .run(ms, failed.length ? `Unele dosare nu s-au putut citi: ${failed.join("; ").slice(0, 500)}` : null, acc.id);
   } catch (e) {
     console.error(`[sync] ${acc.email}:`, e);
     db.prepare("UPDATE accounts SET last_error = ? WHERE id = ?").run(describeError(e).slice(0, 600), acc.id);
@@ -302,23 +305,36 @@ export async function loadAttachments(db: DB, messageId: number, indexes?: numbe
 // All syncs run one after another (the timer, "Trimite/Primește", a just-sent mail),
 // so two passes never work on the same folder at the same time.
 let queue: Promise<unknown> = Promise.resolve();
+const SYNC_PARALLEL = Math.max(1, Number(process.env.SYNC_PARALLEL ?? 4));
 let pending = 0;
 export type SyncProgress = { percent: number; account: string | null };
 export function runSync(db: DB, opts: { full: boolean; accountIds?: number[]; onProgress?: (p: SyncProgress) => void }) {
   pending++;
   const run = queue.then(async () => {
     const accounts = (db.prepare("SELECT * FROM accounts").all() as AccountRow[]).filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
-    // Each mailbox counts the same; inside it, the share of its folders already checked.
-    const report = (i: number, part: number) => opts.onProgress?.({
-      percent: accounts.length ? Math.min(99, Math.floor(((i + part) / accounts.length) * 100)) : 99,
-      account: accounts[i]?.name ?? null,
+    // Several mailboxes at once, so one slow mail server doesn't hold up the others.
+    // Each mailbox counts the same in the percent; inside it, the share of its folders checked.
+    const parts = accounts.map(() => 0);
+    let current: string | null = accounts[0]?.name ?? null;
+    const report = () => opts.onProgress?.({
+      percent: accounts.length ? Math.min(99, Math.floor((parts.reduce((a, b) => a + b, 0) / accounts.length) * 100)) : 99,
+      account: current,
     });
-    for (const [i, acc] of accounts.entries()) {
-      report(i, 0);
-      await syncAccount(db, acc, { inboxOnly: !opts.full, onProgress: (done, total) => report(i, total ? done / total : 1) })
-        .catch((e) => console.error(`[sync] ${acc.email}: ${describeError(e)}`));
-    }
-    report(accounts.length, 0);
+    let next = 0;
+    const worker = async () => {
+      while (next < accounts.length) {
+        const i = next++;
+        const acc = accounts[i]!;
+        current = acc.name;
+        report();
+        await syncAccount(db, acc, { inboxOnly: !opts.full, onProgress: (done, total) => { parts[i] = total ? done / total : 1; report(); } })
+          .catch((e) => console.error(`[sync] ${acc.email}: ${describeError(e)}`));
+        parts[i] = 1;
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(SYNC_PARALLEL, accounts.length) }, worker));
+    current = null;
+    report();
     try { indexPending(db); } catch (e) { console.error("[search] index:", e); }
   }).finally(() => { pending--; });
   queue = run.catch(() => {});
