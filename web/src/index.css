@@ -62,7 +62,14 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 /* Phone: one pane at a time. */
 @media (max-width: 800px) {
   .app { grid-template-columns: 1fr; }
-  .topbar .search { display: none; }
+  .topbar .search-wrap { display: none; }
+  .topbar .phone-only { display: inline-block; }
+  .topbar { position: relative; }
+  /* 🔍 on phones opens the search as a bar under the top bar. */
+  .topbar .search-wrap.phone-open { display: flex; position: absolute; left: 0; right: 0; top: 48px; z-index: 50; max-width: none; padding: 8px; background: var(--blue); }
+  .topbar .search-wrap.phone-open .search { display: block; }
+  .topbar .search-wrap .scope { max-width: 110px; }
+  .topbar .filters { width: calc(100vw - 16px); }
   .back { display: inline-block; }
   .list, .reader { display: none; }
   .app.listing .folders, .app.reading .folders, .app.reading .list { display: none; }
@@ -162,7 +169,10 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .later { font-size: 13px; display: inline-flex; align-items: center; gap: 4px; margin-left: 10px; }
 .compose-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .search-wrap { position: relative; display: flex; align-items: center; flex: 1; max-width: 560px; }
-.search-wrap .search { flex: 1; }
+.search-wrap .search { flex: 1; min-width: 0; }
+.search-wrap .scope { border: none; border-radius: 4px 0 0 4px; max-width: 170px; background: #e8eef7; border-right: 1px solid #c8d3e3; }
+.search-wrap .scope + .search { border-radius: 0 4px 4px 0; }
+.phone-only { display: none; }
 .filt { color: #fff; margin-left: 4px; }
 .filt.on { background: rgba(255,255,255,.25); }
 .filters { position: absolute; top: 110%; left: 0; z-index: 30; background: #fff; color: #222; border: 1px solid #ccc; border-radius: 6px; padding: 12px; width: 320px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.15); font-size: 13px; z-index: 60; }

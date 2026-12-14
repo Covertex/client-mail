@@ -201,6 +201,9 @@ export function openDb(file: string): DB {
   if (!mcols.has("att_cached")) db.exec("ALTER TABLE messages ADD COLUMN att_cached INTEGER NOT NULL DEFAULT 0");
   // Message-ID this mail answers, so a sent reply joins its conversation.
   if (!mcols.has("in_reply_to")) db.exec("ALTER TABLE messages ADD COLUMN in_reply_to TEXT");
+  // Cc recipients, and the folded text used by search (see search.ts; NULL = to be filled).
+  if (!mcols.has("cc_addr")) db.exec("ALTER TABLE messages ADD COLUMN cc_addr TEXT");
+  if (!mcols.has("search_text")) db.exec("ALTER TABLE messages ADD COLUMN search_text TEXT");
   // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
   const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
   if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");

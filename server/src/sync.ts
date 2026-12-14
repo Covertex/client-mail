@@ -3,6 +3,7 @@ import { simpleParser } from "mailparser";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
 import { applyCutoffsToNewMail } from "./readstate.js";
+import { indexPending } from "./search.js";
 import { readStored, saveAttachments, storeFull, sweepAttachments } from "./attachstore.js";
 
 export interface AccountRow {
@@ -108,8 +109,8 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
 
           const insert = db.prepare(
             `INSERT OR IGNORE INTO messages
-             (folder_id, uid, message_id, subject, from_addr, to_addr, date, snippet, has_attachments, flagged, in_reply_to)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (folder_id, uid, message_id, subject, from_addr, to_addr, cc_addr, date, snippet, has_attachments, flagged, in_reply_to)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           );
           let maxUid = folder.last_uid;
           const arrived: { uid: number; from: string; to: string; subject: string; date: string }[] = [];
@@ -119,7 +120,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
               const hasAtt = JSON.stringify(msg.bodyStructure ?? {}).includes('"disposition":"attachment"');
               insert.run(
                 folder.id, msg.uid, env?.messageId ?? null, env?.subject ?? "",
-                addr(env?.from), addr(env?.to), new Date(env?.date ?? Date.now()).toISOString(),
+                addr(env?.from), addr(env?.to), addr(env?.cc) || null, new Date(env?.date ?? Date.now()).toISOString(),
                 null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0, env?.inReplyTo ?? null
               );
               maxUid = Math.max(maxUid, msg.uid);
@@ -216,8 +217,10 @@ function storeParsed(db: DB, messageId: number, parsed: Awaited<ReturnType<typeo
   const snippet = (text ?? "").replace(/\s+/g, " ").slice(0, 200);
   // Attachment files are saved next to the database, so opening them later is instant.
   const saved = attachments.length ? saveAttachments(db, messageId, realAttachments(parsed).map(({ a, i }) => ({ index: i, content: a.content }))) : true;
-  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ?, att_cached = ? WHERE id = ?")
-    .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, saved && attachments.length ? 1 : 0, messageId);
+  const cc = [parsed.cc].flat().filter(Boolean).map((c) => c!.text).join(", ") || null;
+  // search_text = NULL: the search index picks up the downloaded text (search.ts).
+  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ?, att_cached = ?, cc_addr = COALESCE(?, cc_addr), search_text = NULL WHERE id = ?")
+    .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, saved && attachments.length ? 1 : 0, cc, messageId);
   return { html, text, attachments };
 }
 
@@ -265,6 +268,7 @@ export function runSync(db: DB, opts: { full: boolean; accountIds?: number[] }) 
     const accounts = (db.prepare("SELECT * FROM accounts").all() as AccountRow[]).filter((a) => !opts.accountIds || opts.accountIds.includes(a.id));
     for (const acc of accounts)
       await syncAccount(db, acc, { inboxOnly: !opts.full }).catch((e) => console.error(`[sync] ${acc.email}: ${e}`));
+    try { indexPending(db); } catch (e) { console.error("[search] index:", e); }
   }).finally(() => { pending--; });
   queue = run.catch(() => {});
   return run;
