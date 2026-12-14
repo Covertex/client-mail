@@ -543,7 +543,7 @@ export function buildApp(db: DB, opts: Opts) {
       });
 
       adm.get("/api/admin/overview", async () => ({
-        accounts: (db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_error, signature FROM accounts ORDER BY name").all() as any[])
+        accounts: (db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_sync_ms, last_error, signature FROM accounts ORDER BY name").all() as any[])
           .map((a) => ({ ...a, signature: parseCompany(a.signature) })),
         users: (db.prepare("SELECT id, username, display_name, is_admin, signature FROM users ORDER BY display_name").all() as any[]).map((u) => ({
           ...u,

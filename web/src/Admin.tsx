@@ -83,6 +83,9 @@ function UserForm({ initial, accounts, onSave, onCancel }: { initial?: AdminUser
 }
 
 // Deleting needs a second click, since it can't be undone.
+// Duration of the last full sync, e.g. "3 s" or "1 min 20 s".
+const syncTime = (ms: number) => ms < 1000 ? "sub 1 s" : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${Math.floor(ms / 60_000)} min ${Math.round((ms % 60_000) / 1000)} s`;
+
 function DeleteButton({ onConfirm }: { onConfirm: () => Promise<void> }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => { if (armed) { const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); } }, [armed]);
@@ -236,7 +239,7 @@ export default function Admin({ onClose }: { onClose: () => void }) {
             {data.accounts.map((a) => (
               <tr key={a.id}>
                 <td>{a.name}{a.signature?.logo && <img className="mini-logo" src={a.signature.logo} alt="" />}</td><td>{a.email}</td>
-                <td className={a.last_error ? "error" : "muted"}>{a.last_error ? `Eroare: ${a.last_error}` : a.last_sync_at ? "Sincronizat" : "În așteptare"}</td>
+                <td className={a.last_error ? "error" : "muted"}>{a.last_error ? `Eroare: ${a.last_error}` : a.last_sync_at ? <>Sincronizat{a.last_sync_ms != null && <> · {syncTime(a.last_sync_ms)}{a.last_sync_ms > 20_000 && <b className="error"> (lent)</b>}</>}</> : "În așteptare"}</td>
                 <td className="row-btns">
                   <button onClick={() => setEditAcc(a)}>Modifică</button>
                   <DeleteButton onConfirm={async () => { try { await api.admin.deleteAccount(a.id); await load(); } catch (e) { setErr((e as Error).message); } }} />

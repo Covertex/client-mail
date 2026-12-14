@@ -12,12 +12,12 @@ export interface MessageFull { id: number; folder_id: number; subject: string; f
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
-export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_error: string | null; signature?: Company | null }
+export interface AdminAccount { id: number; name: string; email: string; imap_host: string; imap_port: number; smtp_host: string; smtp_port: number; username: string; last_sync_at: string | null; last_sync_ms?: number | null; last_error: string | null; signature?: Company | null }
 export interface Signature { name: string; title: string; company: string; phone: string; address: string; website: string; logo: string; legal?: string }
 // Company part of the signature, set per mail account.
 export interface Company { company: string; address: string; website: string; logo: string; legal: string }
 export interface AdminUser { id: number; username: string; display_name: string; is_admin: boolean; accountIds: number[]; signature: Signature | null }
-export type AccountInput = Omit<AdminAccount, "id" | "last_sync_at" | "last_error"> & { password?: string };
+export type AccountInput = Omit<AdminAccount, "id" | "last_sync_at" | "last_sync_ms" | "last_error"> & { password?: string };
 export type UserInput = Omit<AdminUser, "id"> & { password?: string };
 
 export const session = {
