@@ -430,7 +430,8 @@ export default function App() {
   useEffect(() => { setOpen(null); void loadMessages().catch(() => {}); }, [loadMessages]);
   useEffect(() => {
     if (!logged) return;
-    const refresh = () => { void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); };
+    // The "De trimis" count too: a mail that left in the meantime must drop out of it.
+    const refresh = () => { void loadAccounts().catch(() => {}); void loadMessages().catch(() => {}); void loadScheduled(); };
     const t = setInterval(() => { void flushOutbox(); refresh(); }, 15_000);
     // Also right away when a new-mail notification arrives or the window comes back into view.
     const onSw = (e: MessageEvent) => { if (e.data?.type === "new-mail") refresh(); };
@@ -438,7 +439,7 @@ export default function App() {
     navigator.serviceWorker?.addEventListener("message", onSw);
     document.addEventListener("visibilitychange", onVis); window.addEventListener("focus", onVis);
     return () => { clearInterval(t); navigator.serviceWorker?.removeEventListener("message", onSw); document.removeEventListener("visibilitychange", onVis); window.removeEventListener("focus", onVis); };
-  }, [logged, loadAccounts, loadMessages]);
+  }, [logged, loadAccounts, loadMessages, loadScheduled]);
   useEffect(() => { if (toast.text) { const t = setTimeout(() => setToast(""), toast.undo ? 8000 : 4000); return () => clearTimeout(t); } }, [toast]);
 
   const folder = useMemo(() => accounts.flatMap((a) => a.folders).find((f) => f.id === folderId), [accounts, folderId]);
@@ -938,6 +939,8 @@ export default function App() {
         setDraft(null);
         if (!r) return;
         void loadScheduled();
+        // Check again once the 10 s of "Anulează" are over, so the mail that left drops out of "De trimis".
+        if (r.scheduledId) setTimeout(() => void loadScheduled(), 13_000);
         setToast(r.text, r.undoable && r.scheduledId ? async () => {
           try { await api.cancelScheduled(r.scheduledId!); setToast("Trimiterea a fost anulată."); setDraft(r.draft); void loadScheduled(); }
           catch (e) { setToast((e as Error).message); }
