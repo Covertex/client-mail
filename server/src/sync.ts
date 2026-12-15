@@ -33,6 +33,9 @@ export function imapClient(acc: AccountRow) {
     // address the VPS can't reach (slow) or giving up on a slow server ("AggregateError").
     tls: { family: 4 } as Record<string, unknown>,
     logger: false,
+    // Give up on a server that doesn't answer, instead of leaving "Se încarcă…" forever.
+    connectionTimeout: 20_000,
+    greetingTimeout: 15_000,
   });
 }
 
@@ -213,26 +216,140 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }
 export interface Body { html: string | null; text: string | null; attachments?: AttachmentInfo[] }
 
-// Downloads and parses the full message from the mail server.
-async function fetchParsed(db: DB, messageId: number) {
+// Connections kept open per mailbox, so opening a mail doesn't pay for a new
+// connection, TLS and login every time (1-5 s on Gmail and cPanel servers).
+// "open": mails a colleague clicks; "warm": background downloads of the mails a
+// colleague is looking at, on their own connection so a click never waits behind them.
+type Purpose = "open" | "warm";
+const POOL_IDLE_MS = Number(process.env.IMAP_POOL_IDLE_MS ?? 5 * 60_000);
+const pool = new Map<string, { key: string; client: Promise<ImapFlow>; timer?: NodeJS.Timeout }>();
+
+async function pooledClient(acc: AccountRow, purpose: Purpose): Promise<ImapFlow> {
+  const slot = `${acc.id}:${purpose}`;
+  // A changed server or password gives a new connection.
+  const key = [acc.imap_host, acc.imap_port, acc.username, acc.password_enc].join("|");
+  const have = pool.get(slot);
+  if (have && have.key === key) {
+    const c = await have.client.catch(() => null);
+    if (c?.usable) return c;
+  }
+  if (have) dropPooled(slot, have.client);
+  const client = imapClient(acc);
+  const ready = client.connect().then(() => client);
+  const entry: { key: string; client: Promise<ImapFlow>; timer?: NodeJS.Timeout } = { key, client: ready };
+  pool.set(slot, entry);
+  const forget = () => { if (pool.get(slot) === entry) { clearTimeout(entry.timer); pool.delete(slot); } };
+  client.on("close", forget);
+  client.on("error", forget);
+  ready.catch(forget);
+  return ready;
+}
+
+function dropPooled(slot: string, client: Promise<ImapFlow>) {
+  const e = pool.get(slot);
+  if (e?.client === client) { clearTimeout(e.timer); pool.delete(slot); }
+  void client.then((c) => c.logout()).catch(() => {});
+}
+
+function touchPooled(acc: AccountRow, purpose: Purpose) {
+  const slot = `${acc.id}:${purpose}`;
+  const e = pool.get(slot);
+  if (!e) return;
+  clearTimeout(e.timer);
+  e.timer = setTimeout(() => dropPooled(slot, e.client), POOL_IDLE_MS);
+  e.timer.unref();
+}
+
+// Runs fn on a kept-open connection; if that connection had died meanwhile, once more on a fresh one.
+async function withPooled<T>(acc: AccountRow, purpose: Purpose, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const client = await pooledClient(acc, purpose);
+    try {
+      return await fn(client);
+    } catch (e) {
+      const dead = !client.usable;
+      if (dead) dropPooled(`${acc.id}:${purpose}`, Promise.resolve(client));
+      if (!dead || attempt > 0) throw e;
+    } finally {
+      touchPooled(acc, purpose);
+    }
+  }
+}
+
+function messageLocation(db: DB, messageId: number) {
   const row = db
     .prepare(`SELECT m.uid, f.path, f.account_id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.id = ?`)
     .get(messageId) as { uid: number; path: string; account_id: number } | undefined;
   if (!row) return null;
   const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(row.account_id) as AccountRow;
-  const client = imapClient(acc);
-  await client.connect();
-  try {
-    const lock = await client.getMailboxLock(row.path);
-    try {
-      const msg = await client.fetchOne(String(row.uid), { source: true }, { uid: true });
-      if (!msg || !msg.source) return null;
-      return await simpleParser(msg.source);
-    } finally {
-      lock.release();
-    }
-  } finally {
-    await client.logout().catch(() => {});
+  return { ...row, acc };
+}
+
+// Downloads and parses the full message from the mail server.
+// Two clicks on the same mail at once share one download.
+const inflight = new Map<number, Promise<Awaited<ReturnType<typeof simpleParser>> | null>>();
+function fetchParsed(db: DB, messageId: number) {
+  const running = inflight.get(messageId);
+  if (running) return running;
+  const p = (async () => {
+    const loc = messageLocation(db, messageId);
+    if (!loc) return null;
+    const source = await withPooled(loc.acc, "open", async (client) => {
+      const lock = await client.getMailboxLock(loc.path, { readOnly: true });
+      try {
+        const msg = await client.fetchOne(String(loc.uid), { source: true }, { uid: true });
+        return msg ? msg.source : null;
+      } finally {
+        lock.release();
+      }
+    });
+    return source ? await simpleParser(source) : null;
+  })().finally(() => inflight.delete(messageId));
+  inflight.set(messageId, p);
+  return p;
+}
+
+// Downloads in the background the mails a colleague has on screen (a folder, search
+// results) that the server doesn't have yet, so clicking them is instant.
+const WARM_MAX = Number(process.env.WARM_BODIES ?? 30);
+const warming = new Set<number>();
+export function warmBodies(db: DB, ids: number[]) {
+  if (!ids.length) return;
+  const rows = db.prepare(
+    `SELECT m.id, m.uid, f.path, f.account_id FROM messages m JOIN folders f ON f.id = m.folder_id
+     WHERE m.id IN (${ids.slice(0, 200).map(Number).join(",")}) AND m.body_html IS NULL AND m.body_text IS NULL`
+  ).all() as { id: number; uid: number; path: string; account_id: number }[];
+  // Top of the list first: that's what gets clicked.
+  const order = new Map(ids.map((id, i) => [id, i]));
+  const todo = rows.filter((r) => !warming.has(r.id) && !inflight.has(r.id))
+    .sort((a, b) => order.get(a.id)! - order.get(b.id)!).slice(0, WARM_MAX);
+  if (!todo.length) return;
+  todo.forEach((r) => warming.add(r.id));
+  const byAccount = new Map<number, typeof todo>();
+  for (const r of todo) byAccount.set(r.account_id, [...(byAccount.get(r.account_id) ?? []), r]);
+  for (const [accountId, list] of byAccount) {
+    const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(accountId) as AccountRow | undefined;
+    if (!acc) { list.forEach((r) => warming.delete(r.id)); continue; }
+    void withPooled(acc, "warm", async (client) => {
+      const byPath = new Map<string, typeof list>();
+      for (const r of list) byPath.set(r.path, [...(byPath.get(r.path) ?? []), r]);
+      for (const [path, items] of byPath) {
+        const lock = await client.getMailboxLock(path, { readOnly: true });
+        try {
+          const byUid = new Map(items.map((r) => [r.uid, r.id]));
+          for await (const msg of client.fetch(items.map((r) => r.uid).join(","), { uid: true, source: true }, { uid: true })) {
+            const id = byUid.get(msg.uid);
+            if (!id || !msg.source) continue;
+            // Someone may have opened it meanwhile.
+            const still = db.prepare("SELECT 1 FROM messages WHERE id = ? AND body_html IS NULL AND body_text IS NULL").get(id);
+            if (still) try { storeParsed(db, id, await simpleParser(msg.source)); } catch { /* opened on demand later */ }
+          }
+        } finally {
+          lock.release();
+        }
+      }
+    }).catch((e) => console.error(`[warm] ${acc.email}: ${describeError(e)}`))
+      .finally(() => list.forEach((r) => warming.delete(r.id)));
   }
 }
 
