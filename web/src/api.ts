@@ -71,6 +71,8 @@ export const api = {
     call<MessageRow[]>(`/api/folders/${folderId}/messages?limit=200&before=${encodeURIComponent(before)}${unread ? "&unread=1" : ""}`),
   readAll: (folderId: number) => call<{ marked: number }>(`/api/folders/${folderId}/read-all`, { method: "POST", body: "{}" }),
   message: (id: number) => cached<MessageFull>(`msg:${id}`, `/api/messages/${id}`),
+  // The copy saved on this device the last time the mail was opened, if any.
+  messageSaved: (id: number) => get<MessageFull>(`msg:${id}`).catch(() => undefined),
   setRead: (ids: number[], read: boolean) => queued("/api/messages/read", { ids, read }),
   // "Delete for me": hidden only for this colleague, never deleted on the mail server.
   hide: (ids: number[], hidden: boolean) => queued("/api/messages/hide", { ids, hidden }),

@@ -496,6 +496,10 @@ export default function App() {
     setOpen({ id: m.id, folder_id: m.folder_id ?? folderId ?? 0, subject: m.subject, from_addr: m.from_addr, to_addr: m.to_addr, date: m.date,
       message_id: null, body: null, readBy: [], claim: m.claimed_by ? { name: m.claimed_by, at: "", mine: !!m.claimed_by_me } : null, loading: true });
     if (!m.is_read) setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
+    // Opened before on this device: show that copy at once, then refresh it from the server.
+    void api.messageSaved(m.id).then((saved) => {
+      if (saved && openIdRef.current === m.id) setOpen((cur) => (cur?.id === m.id && cur.loading ? saved : cur));
+    });
     let r;
     try { r = await api.message(m.id); } catch (e) { setToast((e as Error).message); return; }
     if (openIdRef.current !== m.id) return; // another mail was opened meanwhile

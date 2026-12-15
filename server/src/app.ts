@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { createFolder, describeError, loadAttachments, loadBody, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
+import { createFolder, describeError, loadAttachments, loadBody, warmBodies, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -33,6 +33,8 @@ interface Opts {
   // Called with the mail accounts something was just sent from (index.ts syncs their Sent folder).
   afterSend?: (accountIds: number[]) => void;
   draftReply?: typeof draftReply;
+  // Background download of the bodies of mails just listed (index.ts passes sync.ts's warmBodies).
+  warmBodies?: typeof warmBodies;
 }
 
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
@@ -48,6 +50,7 @@ export function buildApp(db: DB, opts: Opts) {
   const sync = opts.syncAccount ?? syncAccount;
   const syncNow = opts.runSync ?? runSync;
   const draft = opts.draftReply ?? draftReply;
+  const warm = (ids: number[]) => { try { opts.warmBodies?.(db, ids); } catch (e) { console.error("[warm]", e); } };
   // flush() returns the mail accounts it sent from (their Sent folder is synced right after).
   const outboxRunner = { flush: async (): Promise<number[]> => [] };
   app.register(cors, { origin: true });
@@ -148,7 +151,8 @@ export function buildApp(db: DB, opts: Opts) {
       const { before, limit, unread, sent } = z.object({ before: z.string().optional(), limit: z.coerce.number().max(200).default(50), unread: z.coerce.number().default(0), sent: z.coerce.number().default(0) }).parse(req.query);
       const acc = folderAccount(db, id);
       if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
-      const rows = listMessages(db, req.user.id, id, limit, before, unread === 1) as { subject: string | null; message_id: string | null; date: string | null }[];
+      const rows = listMessages(db, req.user.id, id, limit, before, unread === 1) as { id: number; subject: string | null; message_id: string | null; date: string | null }[];
+      warm(rows.map((r) => r.id));
       // "Conversații": add the replies sent from this mailbox, so a thread shows both sides.
       return sent === 1 ? [...rows, ...sentReplies(db, req.user.id, id, rows)] : rows;
     });
@@ -233,6 +237,7 @@ export function buildApp(db: DB, opts: Opts) {
       if (f.flagged) where.push("um.flagged = 1");
       if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
       const rows = queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored }) as ({ id: number; snippet: string | null } & Record<string, unknown>)[];
+      warm(rows.map((r) => r.id));
       if (!terms.length || !rows.length) return rows;
       // Show where the words were found in the text, like Outlook does.
       const texts = new Map((db.prepare(`SELECT id, body_text FROM messages WHERE id IN (${rows.map((r) => r.id).join(",")})`).all() as { id: number; body_text: string | null }[]).map((r) => [r.id, r.body_text]));
