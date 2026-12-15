@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { CompanyFields, SignatureFields, emptyCompany, emptySignature } from "./Signature";
-import { api, type Account, type AccountInput, type AdminAccount, type AdminUser, type Rule, type UserInput } from "./backend";
+import { api, type Account, type AccountInput, type AdminAccount, type AdminUser, type DiskInfo, type Rule, type UserInput } from "./backend";
 
 // Presets so the admin only types the address and password.
 const PRESETS: Record<string, Partial<AccountInput>> = {
@@ -118,6 +118,37 @@ function BrandSettings() {
         <img className="mini-logo" src={`/api/brand/logo?v=${v}`} alt="" />
         {err && <p className="error">{err}</p>}
       </div>
+    </section>
+  );
+}
+
+const gb = (b: number) => b >= 2 ** 30 ? `${(b / 2 ** 30).toFixed(1).replace(".", ",")} GB` : `${Math.round(b / 2 ** 20)} MB`;
+const pct = (part: number, whole: number) => (whole ? Math.round((part / whole) * 100) : 0);
+
+// Server disk: how full it is, and how much of it the mail app's data takes.
+function DiskSpace() {
+  const [d, setD] = useState<DiskInfo | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => { api.admin.disk().then(setD).catch((e) => setErr(e.message)); }, []);
+  if (!d) return err ? <section><div className="sec-head"><h3>Spațiu pe server</h3></div><p className="error">{err}</p></section> : null;
+  const usedPct = pct(d.used, d.total);
+  const level = usedPct >= 90 ? "bad" : usedPct >= 75 ? "warn" : "ok";
+  return (
+    <section>
+      <div className="sec-head"><h3>Spațiu pe server</h3></div>
+      <div className={`disk-bar ${level}`} title={`${usedPct}% folosit`}>
+        <div className="app" style={{ width: `${pct(d.app.total, d.total)}%` }} />
+        <div className="rest" style={{ width: `${Math.max(0, usedPct - pct(d.app.total, d.total))}%` }} />
+      </div>
+      <p>
+        <b>Liber: {gb(d.free)} ({pct(d.free, d.total)}%)</b> · Folosit: {gb(d.used)} ({usedPct}%) · Total: {gb(d.total)}
+      </p>
+      <p className="muted">
+        Aplicația de mail ocupă {gb(d.app.total)} ({pct(d.app.total, d.total)}% din disc): mailuri (baza de date) {gb(d.app.database)},
+        atașamente salvate {gb(d.app.attachments)} din maximum {gb(d.app.attachmentsLimit)}
+        {d.app.other > 2 ** 20 && <>, altele {gb(d.app.other)}</>}.
+        {level !== "ok" && <b className="error"> Discul se umple. Atașamentele vechi se șterg singure de pe server la limită, dar baza de date nu.</b>}
+      </p>
     </section>
   );
 }
@@ -254,6 +285,8 @@ export default function Admin({ onClose }: { onClose: () => void }) {
   return (
     <div className="admin">
       <div className="admin-head"><h2>Administrare</h2><button onClick={onClose}>Înapoi la mail</button></div>
+
+      <DiskSpace />
 
       <section>
         <div className="sec-head"><h3>Conturi de mail</h3>{!editAcc && <button className="primary" onClick={() => setEditAcc("new")}>+ Adaugă cont</button>}</div>
