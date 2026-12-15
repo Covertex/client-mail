@@ -12,6 +12,7 @@ import { encrypt } from "./crypto.js";
 import { excerpt, indexPending, likeArg, parseQuery } from "./search.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
 import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
+import { diskInfo } from "./disk.js";
 import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
 
 declare module "@fastify/jwt" {
@@ -571,6 +572,9 @@ export function buildApp(db: DB, opts: Opts) {
         else db.prepare("INSERT INTO settings (key, value) VALUES ('brand_account', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(accountId));
         return { ok: true };
       });
+
+      // Server disk: used / free, and what the app's own data takes.
+      adm.get("/api/admin/disk", async () => diskInfo(db));
 
       adm.get("/api/admin/overview", async () => ({
         accounts: (db.prepare("SELECT id, name, email, imap_host, imap_port, smtp_host, smtp_port, username, last_sync_at, last_sync_ms, last_error, signature FROM accounts ORDER BY name").all() as any[])

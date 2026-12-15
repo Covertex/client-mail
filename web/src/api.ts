@@ -92,6 +92,7 @@ export const api = {
     ai: () => call<{ configured: boolean; keyHint: string | null; model: string }>("/api/admin/ai"),
     setAiKey: (apiKey: string | null) => call("/api/admin/ai", { method: "PUT", body: JSON.stringify({ apiKey }) }),
     overview: () => call<{ accounts: AdminAccount[]; users: AdminUser[] }>("/api/admin/overview"),
+    disk: () => call<DiskInfo>("/api/admin/disk"),
     saveAccount: (a: AccountInput, id?: number) =>
       call(id ? `/api/admin/accounts/${id}` : "/api/admin/accounts", { method: id ? "PUT" : "POST", body: JSON.stringify(a) }),
     deleteAccount: (id: number) => call(`/api/admin/accounts/${id}`, { method: "DELETE" }),
@@ -179,3 +180,9 @@ export async function flushOutbox() {
   return box.length - left.length;
 }
 if (typeof window !== "undefined") window.addEventListener("online", () => void flushOutbox());
+
+// Server disk space (bytes), shown in Administrare.
+export type DiskInfo = {
+  total: number; used: number; free: number;
+  app: { database: number; attachments: number; other: number; total: number; attachmentsLimit: number };
+};

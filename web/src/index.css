@@ -87,6 +87,11 @@ input, select, textarea { font: inherit; border: 1px solid var(--line); border-r
 .admin section { max-width: 1000px; margin-bottom: 28px; }
 .admin table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 .admin th, .admin td { text-align: left; padding: 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.disk-bar { display: flex; height: 12px; max-width: 480px; margin: 8px 0; border-radius: 6px; overflow: hidden; background: #e6efe6; border: 1px solid var(--line); }
+.disk-bar .app { background: #0f6cbd; }
+.disk-bar .rest { background: #a0a0a0; }
+.disk-bar.warn { background: #fff4ce; }
+.disk-bar.bad { background: #fde7e9; }
 .admin th { font-weight: 600; color: #616161; font-size: 12px; }
 .row-btns { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
 .card { border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 8px 0 16px; background: #fafafa; }

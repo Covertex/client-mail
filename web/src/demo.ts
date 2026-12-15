@@ -319,6 +319,12 @@ let demoAiKey: string | null = "demo";
 (api as any).admin = {
   ai: () => delay({ configured: !!demoAiKey, keyHint: demoAiKey ? "…demo" : null, model: "claude-opus-5-5" }),
   setAiKey: async (k: string | null) => { demoAiKey = k; return delay({}); },
+  brand: () => delay({ accountId: null, accounts: [] }),
+  setBrand: () => delay({}),
+  disk: () => delay({
+    total: 40 * 2 ** 30, used: 9.3 * 2 ** 30, free: 30.7 * 2 ** 30,
+    app: { database: 0.6 * 2 ** 30, attachments: 2.1 * 2 ** 30, other: 0.01 * 2 ** 30, total: 2.71 * 2 ** 30, attachmentsLimit: 10 * 2 ** 30 },
+  }),
   overview: () => delay({
     accounts: accounts.map((a): AdminAccount => ({ ...a, imap_host: "imap.exemplu", imap_port: 993, smtp_host: "smtp.exemplu", smtp_port: 465, username: a.email, last_sync_at: new Date().toISOString(), last_sync_ms: 1500 + a.id * 700, last_error: null, signature: companies[a.id] ? { ...companies[a.id]! } : null })),
     users: users.map((u): AdminUser => ({ ...u, accountIds: [...u.accountIds], signature: u.signature ? { ...u.signature } : null })),

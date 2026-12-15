@@ -6,10 +6,11 @@ import type { DB } from "./db.js";
 // downloading one does not wait for Gmail / Cyberfolks. One folder per message:
 // <dir>/<message id>/<attachment index>. The mail server keeps the original.
 const MAX_FILE = Number(process.env.ATTACH_MAX_MB ?? 25) * 1024 * 1024;
-const MAX_TOTAL = Number(process.env.ATTACH_CACHE_GB ?? 10) * 1024 * 1024 * 1024;
+export const MAX_TOTAL = Number(process.env.ATTACH_CACHE_GB ?? 10) * 1024 * 1024 * 1024;
 
-const dirOf = (db: DB) => process.env.ATTACH_DIR ?? path.join(path.dirname(path.resolve(db.name)), "attachments");
-const msgDir = (db: DB, messageId: number) => path.join(dirOf(db), String(messageId));
+export const attachDir = (db: DB) =>
+  process.env.ATTACH_DIR ?? path.join(path.dirname(path.resolve(db.name)), "attachments");
+const msgDir = (db: DB, messageId: number) => path.join(attachDir(db), String(messageId));
 
 let full = false;
 // True when the store reached its size limit: sync stops saving attachments ahead
@@ -51,7 +52,7 @@ export function readStored(db: DB, messageId: number, indexes?: number[]) {
 // Removes files of mails that no longer exist here (deleted, or renumbered by the
 // mail server), then the oldest mails' files while the store is over its limit.
 export function sweepAttachments(db: DB) {
-  const dir = dirOf(db);
+  const dir = attachDir(db);
   if (!fs.existsSync(dir)) { full = false; return; }
   const live = new Map((db.prepare("SELECT id, date FROM messages WHERE att_cached = 1").all() as { id: number; date: string }[]).map((r) => [String(r.id), r.date]));
   const kept: { id: string; date: string; size: number }[] = [];
