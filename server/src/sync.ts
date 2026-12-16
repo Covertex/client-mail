@@ -3,7 +3,7 @@ import { simpleParser } from "mailparser";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
 import { applyCutoffsToNewMail } from "./readstate.js";
-import { indexPending } from "./search.js";
+import { indexPendingInBackground } from "./search.js";
 import { readStored, saveAttachments, storeFull, sweepAttachments } from "./attachstore.js";
 
 export interface AccountRow {
@@ -379,8 +379,8 @@ function storeParsed(db: DB, messageId: number, parsed: Awaited<ReturnType<typeo
   // Attachment files are saved next to the database, so opening them later is instant.
   const saved = attachments.length ? saveAttachments(db, messageId, realAttachments(parsed).map(({ a, i }) => ({ index: i, content: a.content }))) : true;
   const cc = [parsed.cc].flat().filter(Boolean).map((c) => c!.text).join(", ") || null;
-  // search_text = NULL: the search index picks up the downloaded text (search.ts).
-  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ?, att_cached = ?, cc_addr = COALESCE(?, cc_addr), search_text = NULL WHERE id = ?")
+  // The search index picks up the downloaded text (trigger in db.ts, search.ts).
+  db.prepare("UPDATE messages SET body_html = ?, body_text = ?, snippet = ?, attachments = ?, has_attachments = ?, att_cached = ?, cc_addr = COALESCE(?, cc_addr) WHERE id = ?")
     .run(html, text ?? "", snippet, JSON.stringify(attachments), attachments.length ? 1 : 0, saved && attachments.length ? 1 : 0, cc, messageId);
   return { html, text, attachments };
 }
@@ -452,7 +452,7 @@ export function runSync(db: DB, opts: { full: boolean; accountIds?: number[]; on
     await Promise.all(Array.from({ length: Math.min(SYNC_PARALLEL, accounts.length) }, worker));
     current = null;
     report();
-    try { indexPending(db); } catch (e) { console.error("[search] index:", e); }
+    void indexPendingInBackground(db);
   }).finally(() => { pending--; });
   queue = run.catch(() => {});
   return run;

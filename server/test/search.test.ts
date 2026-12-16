@@ -61,7 +61,7 @@ describe("căutare", () => {
   it("un mail descărcat din nou e reindexat", async () => {
     const m = await login("marius");
     await find(m, "q=x");
-    db.prepare("UPDATE messages SET body_text = 'cuvantnou', search_text = NULL WHERE id = 2").run();
+    db.prepare("UPDATE messages SET body_text = 'cuvantnou' WHERE id = 2").run();
     expect((await find(m, "q=cuvantnou")).map((r) => r.id)).toEqual([2]);
     expect(excerpt("abc", ["zz"])).toBeNull();
   });
