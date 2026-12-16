@@ -201,10 +201,31 @@ function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[];
             const list = await Promise.all([...(e.target.files ?? [])].map(readFile));
             setFiles((f) => [...f, ...list]); e.target.value = "";
           }} />
+          <div className="toolbar-send">
           {start?.signatureHtml && (
             <label className="check sig-toggle"><input type="checkbox" checked={withSig}
               onChange={(e) => { setWithSig(e.target.checked); editor.current?.setSignature(e.target.checked ? start.signatureHtml : null); }} /> Semnătura</label>
           )}
+          <label className="check later" title="Trimite mai târziu, la ora aleasă"><input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} /> Mai târziu</label>
+          {later && <input type="datetime-local" value={sendAt} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setSendAt(e.target.value)} />}
+          <button type="button" className="primary send-btn" disabled={busy || !d.to || !start || total > 20 * 1024 * 1024 || (later && !sendAt)} onClick={async () => {
+            setBusy(true);
+            try {
+              const html = editor.current!.html();
+              const r = await api.send({
+                accountId: d.accountId, to: d.to.replace(/[,\s]+$/, ""), cc: d.cc.replace(/[,\s]+$/, "") || undefined, subject: d.subject,
+                text: editor.current!.text(), html, inReplyTo: d.inReplyTo, withSignature: false,
+                attachments: files.map(({ filename, contentType, data }) => ({ filename, contentType, data })),
+                forwardFrom: q?.kind === "forward" && keep.length ? { messageId: q.message.id, indexes: keep } : undefined,
+                sendAt: later && sendAt ? new Date(sendAt).toISOString() : undefined,
+              });
+              const back: Draft = { ...d, html, files, keepAttachments: keep };
+              onClose(r.queued ? { text: "Ești offline. Mesajul pleacă automat când revine internetul.", draft: back }
+                : later ? { text: `Mesaj programat pentru ${new Date(sendAt).toLocaleString("ro-RO")}.`, draft: back }
+                : { text: "Mesaj trimis.", scheduledId: r.scheduledId, undoable: r.undoable, draft: back });
+            } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
+          }}>{later ? "Programează" : "Trimite"}</button>
+          </div>
         </div>
         {(files.length > 0 || fwdAtt.length > 0) && (
           <div className="att-list">
@@ -230,27 +251,6 @@ function Compose({ accounts, draft, aiEnabled, onClose }: { accounts: Account[];
         ) : <p className="muted">Se pregătește mesajul…</p>}
         {q && <p className="muted">Mailul original e în același corp, sub semnătură. Puteți șterge din el ce nu vreți să trimiteți.</p>}
         {err && <p className="error">{err}</p>}
-        <div className="compose-actions">
-          <button className="primary" disabled={busy || !d.to || !start || total > 20 * 1024 * 1024 || (later && !sendAt)} onClick={async () => {
-            setBusy(true);
-            try {
-              const html = editor.current!.html();
-              const r = await api.send({
-                accountId: d.accountId, to: d.to.replace(/[,\s]+$/, ""), cc: d.cc.replace(/[,\s]+$/, "") || undefined, subject: d.subject,
-                text: editor.current!.text(), html, inReplyTo: d.inReplyTo, withSignature: false,
-                attachments: files.map(({ filename, contentType, data }) => ({ filename, contentType, data })),
-                forwardFrom: q?.kind === "forward" && keep.length ? { messageId: q.message.id, indexes: keep } : undefined,
-                sendAt: later && sendAt ? new Date(sendAt).toISOString() : undefined,
-              });
-              const back: Draft = { ...d, html, files, keepAttachments: keep };
-              onClose(r.queued ? { text: "Ești offline. Mesajul pleacă automat când revine internetul.", draft: back }
-                : later ? { text: `Mesaj programat pentru ${new Date(sendAt).toLocaleString("ro-RO")}.`, draft: back }
-                : { text: "Mesaj trimis.", scheduledId: r.scheduledId, undoable: r.undoable, draft: back });
-            } catch (x) { setErr(String((x as Error).message)); setBusy(false); }
-          }}>{later ? "Programează" : "Trimite"}</button>
-          <label className="check later"><input type="checkbox" checked={later} onChange={(e) => setLater(e.target.checked)} /> Trimite mai târziu</label>
-          {later && <input type="datetime-local" value={sendAt} min={new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16)} onChange={(e) => setSendAt(e.target.value)} />}
-        </div>
       </div>
     </div>
   );
