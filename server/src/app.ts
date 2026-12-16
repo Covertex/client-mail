@@ -477,7 +477,10 @@ export function buildApp(db: DB, opts: Opts) {
       const built = buildBody({ text: m.text, html: m.html }, m.withSignature ? fullSignature(userId, m.accountId) : null, quote);
       const inl = inlineImages(built.html);
       const body = { ...built, html: inl.html, attachments: [...built.attachments, ...inl.attachments, ...files] };
-      return send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
+      const info = await send(db, m.accountId, { to: m.to, cc: m.cc, subject: m.subject, inReplyTo: m.inReplyTo, ...body });
+      // Its copy coming back into our inboxes (Cc to ourselves) arrives read for the sender.
+      if (info?.messageId) db.prepare("INSERT OR IGNORE INTO sent_by (message_id, user_id) VALUES (?, ?)").run(info.messageId, userId);
+      return info;
     };
 
     // Sends what is due. Called every couple of seconds by the server.

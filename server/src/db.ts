@@ -57,6 +57,16 @@ CREATE TABLE IF NOT EXISTS messages (
   UNIQUE(folder_id, uid)
 );
 CREATE INDEX IF NOT EXISTS messages_folder_date ON messages(folder_id, date DESC);
+CREATE INDEX IF NOT EXISTS messages_msgid ON messages(message_id);
+
+-- Message-ID of each mail a colleague sent from the app, so the copy that comes back
+-- into one of our inboxes (Cc to ourselves, mail between our mailboxes) arrives read for them.
+CREATE TABLE IF NOT EXISTS sent_by (
+  message_id TEXT NOT NULL,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (message_id, user_id)
+);
 
 -- Which shared mailboxes each colleague may see (admins too; they pick theirs like everyone else).
 CREATE TABLE IF NOT EXISTS user_accounts (
@@ -246,6 +256,19 @@ export function openDb(file: string): DB {
     db.transaction(() => {
       db.exec("INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT u.id, a.id FROM users u, accounts a WHERE u.is_admin = 1");
       db.prepare("INSERT INTO settings (key, value) VALUES ('admin_accounts_migrated', '1')").run();
+    })();
+  }
+  // Read state now follows every copy of the same mail (readstate.ts sameMail). Once, copies
+  // a colleague had already read in another mailbox or folder become read for them too.
+  if (!db.prepare("SELECT 1 FROM settings WHERE key = 'reads_copies_migrated'").get()) {
+    db.transaction(() => {
+      db.exec(`INSERT OR IGNORE INTO reads (user_id, message_id)
+        SELECT DISTINCT r.user_id, c.id FROM reads r
+        JOIN messages m ON m.id = r.message_id AND m.message_id IS NOT NULL AND m.message_id <> ''
+        JOIN messages c ON c.message_id = m.message_id AND c.id <> m.id
+        JOIN folders f ON f.id = c.folder_id
+        JOIN user_accounts ua ON ua.account_id = f.account_id AND ua.user_id = r.user_id`);
+      db.prepare("INSERT INTO settings (key, value) VALUES ('reads_copies_migrated', '1')").run();
     })();
   }
   // A newly added mailbox shows up for every admin (who can untick it in Administrare).
