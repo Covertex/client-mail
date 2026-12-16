@@ -66,3 +66,24 @@ describe("căutare", () => {
     expect(excerpt("abc", ["zz"])).toBeNull();
   });
 });
+
+describe("căutare pe serverul de mail", () => {
+  it("cu deep=1 adaugă ce găsește serverul (text nedescărcat, mail vechi), doar din conturile permise", async () => {
+    const asked: number[] = [];
+    const deepApp = buildApp(db, { jwtSecret: "s", loadBody: async () => ({ html: null, text: "x" }),
+      serverSearch: async (_db, accountId, q) => { asked.push(accountId); return q === "margelia" ? (accountId === 1 ? [1] : [2]) : []; } });
+    const tok = (await deepApp.inject({ method: "POST", url: "/api/login", payload: { username: "ana", password: "pw" } })).json().token as string;
+    const get = async (qs: string) => ((await deepApp.inject({ method: "GET", url: `/api/search?${qs}`, headers: h(tok) })).json() as { id: number }[]).map((r) => r.id);
+    // Local copy doesn't have the word: nothing without deep.
+    expect(await get("q=margelia")).toEqual([]);
+    expect(asked).toEqual([]);
+    // Ana sees only account 1; account 2 is not asked.
+    expect(await get("q=margelia&deep=1")).toEqual([1]);
+    expect(asked).toEqual([1]);
+    // Asked again within minutes: the server's answer is reused.
+    expect(await get("q=margelia&deep=1")).toEqual([1]);
+    expect(asked).toEqual([1]);
+    // Other filters still apply to server matches.
+    expect(await get("q=margelia&deep=1&from=nimeni")).toEqual([]);
+  });
+});

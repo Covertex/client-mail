@@ -363,6 +363,8 @@ export default function App() {
   }, []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [searchTick, setSearchTick] = useState(0);
+  const searchSeq = useRef(0);
+  const [deepSearch, setDeepSearch] = useState(false);
   const [hideAlerts, setHideAlerts] = useState("");
   const [newFolder, setNewFolder] = useState<{ accountId: number; name: string } | null>(null);
   const [push, setPush] = useState<"on" | "off" | "blocked" | "unsupported">("off");
@@ -419,10 +421,21 @@ export default function App() {
   useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
   const searching = !!view || search.trim().length >= 2 || !!(filters.from || filters.to || filters.attName || filters.after || filters.before || filters.attachments || filters.unread);
   useEffect(() => {
+    // Only the answer to the latest search is shown: an older, slower answer (e.g. for "ma"
+    // while typing "margelia") must not replace it.
+    const seq = ++searchSeq.current;
+    const current = () => seq === searchSeq.current;
+    setDeepSearch(false);
     if (!logged || !searching) { setResults(null); return; }
     // The personal views (flagged, categories…) always cover all mailboxes.
-    const t = setTimeout(() => { api.search({ ...filters, ...view, accountId: view ? undefined : scopeAccount, q: search.trim() }).then(setResults).catch(() => setResults(null)); }, 300);
-    return () => clearTimeout(t);
+    const f: SearchFilters = { ...filters, ...view, accountId: view ? undefined : scopeAccount, q: search.trim() };
+    const t = setTimeout(() => { api.search(f).then((r) => { if (current()) setResults(r); }).catch(() => { if (current()) setResults(null); }); }, 300);
+    // Then on the mail servers too (older mail, text not downloaded yet), once typing stops.
+    const deep = !view && (f.q ?? "").length >= 3 ? setTimeout(() => {
+      setDeepSearch(true);
+      api.search({ ...f, deep: true }).then((r) => { if (current()) setResults(r); }).catch(() => {}).finally(() => { if (current()) setDeepSearch(false); });
+    }, 1200) : undefined;
+    return () => { clearTimeout(t); clearTimeout(deep); };
   }, [logged, searching, search, filters, view, searchTick, scopeAccount]);
   useEffect(() => { if (logged) void api.categories().then(setCategories).catch(() => {}); }, [logged]);
   useEffect(() => localStorage.setItem("threads", threads ? "1" : "0"), [threads]);
@@ -820,7 +833,7 @@ export default function App() {
         <div className="list-top">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
+          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})${deepSearch ? " · caut și pe server…" : ""}` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
           <label className="filter" title="Grupează mailurile cu același subiect"><input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} /> Conversații</label>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
