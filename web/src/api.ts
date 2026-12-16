@@ -150,7 +150,7 @@ export interface SendMail {
   sendAt?: string;
 }
 export interface Scheduled { id: number; account_id: number; to_addr: string; subject: string; send_at: string; status: string; error: string | null }
-export interface SearchFilters { q?: string; from?: string; to?: string; attName?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }
+export interface SearchFilters { q?: string; from?: string; to?: string; attName?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; accountId?: number; deep?: boolean; flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }
 export interface Template { id: number; name: string; html: string; author: string | null }
 export interface Rule { id: number; account_id: number; field: "from" | "subject" | "to"; contains: string; folder_path: string; enabled: number }
 export interface AttachmentInfo { index: number; filename: string; contentType: string; size: number }

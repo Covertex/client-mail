@@ -220,7 +220,7 @@ export interface Body { html: string | null; text: string | null; attachments?: 
 // connection, TLS and login every time (1-5 s on Gmail and cPanel servers).
 // "open": mails a colleague clicks; "warm": background downloads of the mails a
 // colleague is looking at, on their own connection so a click never waits behind them.
-type Purpose = "open" | "warm";
+type Purpose = "open" | "warm" | "search";
 const POOL_IDLE_MS = Number(process.env.IMAP_POOL_IDLE_MS ?? 5 * 60_000);
 const pool = new Map<string, { key: string; client: Promise<ImapFlow>; timer?: NodeJS.Timeout }>();
 
@@ -517,4 +517,64 @@ export async function createFolder(db: DB, accountId: number, name: string) {
     db.prepare("INSERT OR IGNORE INTO folders (account_id, path, name, special_use) VALUES (?, ?, ?, NULL)").run(accountId, r.path, name);
     return db.prepare("SELECT id, path, name FROM folders WHERE account_id = ? AND path = ?").get(accountId, r.path) as { id: number; path: string; name: string };
   } finally { await client.logout().catch(() => {}); }
+}
+
+// Search on the mail server itself, for what the local copy can't find: mail older than
+// the downloaded period (INITIAL_SYNC_DAYS) and the text of mails not downloaded yet.
+// Gmail gets the query as typed (X-GM-RAW: same results as the Gmail search box, the
+// contents of attachments included); other servers get IMAP TEXT, one word at a time.
+// Matching mails we didn't have are added to their folder (read for everyone: they are
+// old mail) and the ids of every match are returned.
+const SERVER_SEARCH_MAX = Number(process.env.SERVER_SEARCH_PER_FOLDER ?? 50);
+export async function serverSearch(db: DB, accountId: number, q: string): Promise<number[]> {
+  const acc = db.prepare("SELECT * FROM accounts WHERE id = ?").get(accountId) as AccountRow | undefined;
+  const words = q.match(/"[^"]+"|\S+/g)?.map((w) => w.replace(/"/g, "").trim()).filter(Boolean).slice(0, 10) ?? [];
+  if (!acc || !words.length) return [];
+  const folders = db.prepare("SELECT id, path FROM folders WHERE account_id = ?").all(accountId) as { id: number; path: string }[];
+  return withPooled(acc, "search", async (client) => {
+    const gmail = client.capabilities.has("X-GM-EXT-1");
+    const found: number[] = [];
+    for (const f of folders) {
+      let lock: Awaited<ReturnType<ImapFlow["getMailboxLock"]>>;
+      try { lock = await client.getMailboxLock(f.path, { readOnly: true }); } catch { continue; }
+      try {
+        let uids: number[];
+        if (gmail) uids = (await client.search({ gmraw: q.trim() }, { uid: true })) || [];
+        else {
+          uids = (await client.search({ text: words[0] }, { uid: true })) || [];
+          for (const w of words.slice(1)) {
+            if (!uids.length) break;
+            const more = new Set((await client.search({ text: w }, { uid: true })) || []);
+            uids = uids.filter((u) => more.has(u));
+          }
+        }
+        uids = uids.sort((a, b) => b - a).slice(0, SERVER_SEARCH_MAX);
+        if (!uids.length) continue;
+        const have = new Map((db.prepare(`SELECT id, uid FROM messages WHERE folder_id = ? AND uid IN (${uids.join(",")})`)
+          .all(f.id) as { id: number; uid: number }[]).map((r) => [r.uid, r.id]));
+        const missing = uids.filter((u) => !have.has(u));
+        if (missing.length) {
+          const insert = db.prepare(
+            `INSERT OR IGNORE INTO messages
+             (folder_id, uid, message_id, subject, from_addr, to_addr, cc_addr, date, snippet, has_attachments, flagged, in_reply_to)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+          for await (const msg of client.fetch(missing.join(","), { uid: true, envelope: true, flags: true, bodyStructure: true }, { uid: true })) {
+            const env = msg.envelope;
+            const hasAtt = JSON.stringify(msg.bodyStructure ?? {}).includes('"disposition":"attachment"');
+            insert.run(f.id, msg.uid, env?.messageId ?? null, env?.subject ?? "", addr(env?.from), addr(env?.to), addr(env?.cc) || null,
+              new Date(env?.date ?? Date.now()).toISOString(), null, hasAtt ? 1 : 0, msg.flags?.has("\\Flagged") ? 1 : 0, env?.inReplyTo ?? null);
+          }
+          const added = db.prepare(`SELECT id, uid FROM messages WHERE folder_id = ? AND uid IN (${missing.join(",")})`).all(f.id) as { id: number; uid: number }[];
+          const read = db.prepare("INSERT OR IGNORE INTO reads (user_id, message_id) SELECT id, ? FROM users");
+          db.transaction(() => added.forEach((r) => { read.run(r.id); have.set(r.uid, r.id); }))();
+        }
+        found.push(...have.values());
+      } catch (e) {
+        console.error(`[search] ${acc.email} ${f.path}: ${describeError(e)}`);
+      } finally {
+        lock.release();
+      }
+    }
+    return found;
+  });
 }

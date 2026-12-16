@@ -5,7 +5,7 @@ import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
 import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
-import { createFolder, describeError, loadAttachments, loadBody, warmBodies, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
+import { createFolder, describeError, loadAttachments, loadBody, warmBodies, serverSearch, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
@@ -36,6 +36,8 @@ interface Opts {
   draftReply?: typeof draftReply;
   // Background download of the bodies of mails just listed (index.ts passes sync.ts's warmBodies).
   warmBodies?: typeof warmBodies;
+  // Search on the mail servers (sync.ts); off in tests unless given.
+  serverSearch?: typeof serverSearch;
 }
 
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
@@ -209,12 +211,27 @@ export function buildApp(db: DB, opts: Opts) {
     // Search across the mailboxes the colleague can see (all, or one account): subject,
     // names and addresses (From, To, Cc), the text of the mail, phone numbers and
     // attachment names. Also serves the personal views: flagged, snoozed ("Amânate"), one category.
+    // Recent server answers are reused for a few minutes, so refreshing the result list
+    // (after marking read, moving…) doesn't ask every mail server again.
+    const deepCache = new Map<string, { at: number; ids: number[] }>();
+    const searchServers = async (accountIds: number[], q: string) => {
+      const key = `${accountIds.join(",")}|${q.trim().toLowerCase()}`;
+      const hit = deepCache.get(key);
+      if (hit && Date.now() - hit.at < 3 * 60_000) return hit.ids;
+      for (const [k, v] of deepCache) if (Date.now() - v.at >= 3 * 60_000) deepCache.delete(k);
+      const limit = <T,>(p: Promise<T>, fallback: T) => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), 25_000).unref())]);
+      const res = await Promise.allSettled(accountIds.map((id) => limit(opts.serverSearch!(db, id, q), [] as number[])));
+      const ids = res.flatMap((r) => (r.status === "fulfilled" ? r.value.map(Number).filter(Number.isInteger) : []));
+      deepCache.set(key, { at: Date.now(), ids });
+      return ids;
+    };
     priv.get("/api/search", async (req) => {
       const f = z.object({
         q: z.string().max(200).default(""), from: z.string().max(200).default(""), to: z.string().max(200).default(""),
         attName: z.string().max(200).default(""),
         after: z.string().max(30).default(""), before: z.string().max(30).default(""),
         attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
+        deep: z.coerce.number().default(0),
         flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), ignored: z.coerce.number().default(0), category: z.string().max(60).default(""),
       }).parse(req.query);
       let ids = [...allowedAccounts(db, req.user.id)];
@@ -224,7 +241,10 @@ export function buildApp(db: DB, opts: Opts) {
       const where = [`f.account_id IN (${ids.join(",")})`];
       const params: Record<string, unknown> = {};
       const terms = parseQuery(f.q);
-      terms.forEach((t, i) => { where.push(`m.search_text LIKE @w${i} ESCAPE '\\'`); params[`w${i}`] = likeArg(t); });
+      const local = terms.map((t, i) => { params[`w${i}`] = likeArg(t); return `m.search_text LIKE @w${i} ESCAPE '\\'`; });
+      // deep=1: also ask the mail servers (older mail, text not downloaded yet, Gmail's own search).
+      const deepIds = f.deep && terms.length && opts.serverSearch ? await searchServers(ids, f.q) : [];
+      if (local.length) where.push(deepIds.length ? `((${local.join(" AND ")}) OR m.id IN (${deepIds.join(",")}))` : local.join(" AND "));
       const field = (col: string, name: string, value: string) => {
         value.split(/\s+/).filter(Boolean).slice(0, 10).forEach((t, i) => { where.push(`${col} LIKE @${name}${i} ESCAPE '\\'`); params[`${name}${i}`] = likeArg(t); });
       };
