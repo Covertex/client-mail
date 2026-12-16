@@ -380,6 +380,8 @@ export default function App() {
   const [results, setResults] = useState<MessageRow[] | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const openIdRef = useRef<number | null>(null);
+  const folderIdRef = useRef<number | null>(null);
+  folderIdRef.current = folderId;
   const loadedFolder = useRef<number | null>(null);
   // Bulk selection in the list. Actions only change this colleague's own view.
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -404,6 +406,9 @@ export default function App() {
   const loadMessages = useCallback(async () => {
     if (folderId == null) return;
     const r = await api.messages(folderId, onlyUnread, threads);
+    // An older answer for a folder no longer shown (slow server, or the 15 s refresh started
+    // just before switching) must not replace the list: it showed another mailbox's mail.
+    if (folderIdRef.current !== folderId) return;
     // Keep the mail being read in the list even when the unread filter would drop it.
     setMessages((prev) => {
       // New mail in this folder: refresh the unread counts at the same moment.
@@ -468,7 +473,9 @@ export default function App() {
     (!search || `${m.subject} ${m.from_addr} ${m.snippet ?? ""}`.toLowerCase().includes(search.toLowerCase())));
 
   // Conversations: one row per subject (newest first), expandable to the whole thread.
-  type Shown = { m: (typeof visible)[number]; count: number; key: string; child: boolean };
+  // members: the received mails of a conversation row; opening or ticking the row as read
+  // marks all of them, otherwise the row stays bold because of an older unread mail in it.
+  type Shown = { m: (typeof visible)[number]; count: number; key: string; child: boolean; members?: number[] };
   const shown: Shown[] = [];
   if (threads) {
     const groups = new Map<string, (typeof visible)[number][]>();
@@ -478,7 +485,7 @@ export default function App() {
       // replies sent from this mailbox only appear inside a conversation.
       const head = list.find((x) => !x.sent);
       if (!head) continue;
-      shown.push({ m: { ...head, date: list[0].date, is_read: list.every((x) => x.is_read) ? 1 : 0, flagged: list.some((x) => x.flagged) ? 1 : 0 }, count: list.length, key, child: false });
+      shown.push({ m: { ...head, date: list[0].date, is_read: list.every((x) => x.is_read) ? 1 : 0, flagged: list.some((x) => x.flagged) ? 1 : 0 }, count: list.length, key, child: false, members: list.filter((x) => !x.sent).map((x) => x.id) });
       if (expanded === key && list.length > 1) list.forEach((x) => shown.push({ m: x, count: 1, key, child: true }));
     }
   } else visible.forEach((m) => shown.push({ m, count: 1, key: String(m.id), child: false }));
@@ -507,7 +514,13 @@ export default function App() {
 
   if (!logged) return <Login onDone={() => setLogged(true)} />;
 
-  const openMessage = async (m: MessageRow) => {
+  const openMessage = async (m: MessageRow, members?: number[]) => {
+    // A conversation row: the other unread mails in it become read too.
+    const others = (members ?? []).filter((id) => id !== m.id && messages.some((x) => x.id === id && !x.is_read));
+    if (others.length) {
+      setMessages((ms) => ms.map((x) => (others.includes(x.id) ? { ...x, is_read: 1 } : x)));
+      void api.setRead(others, true).then(() => loadAccounts()).catch(() => {});
+    }
     // Show the header at once; the text follows as soon as it arrives.
     openIdRef.current = m.id;
     setOpen({ id: m.id, folder_id: m.folder_id ?? folderId ?? 0, subject: m.subject, from_addr: m.from_addr, to_addr: m.to_addr, date: m.date,
@@ -561,9 +574,10 @@ export default function App() {
     });
   };
 
-  const toggleRead = async (m: MessageRow) => {
-    await api.setRead([m.id], !m.is_read);
-    setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
+  const toggleRead = async (m: MessageRow, members?: number[]) => {
+    const ids = members?.length ? members : [m.id];
+    await api.setRead(ids, !m.is_read);
+    setMessages((ms) => ms.map((x) => (ids.includes(x.id) ? { ...x, is_read: m.is_read ? 0 : 1 } : x)));
     void loadAccounts();
   };
   const mark = async (ids: number[], m: { flagged?: boolean; categories?: string[]; remindAt?: string | null }) => {
@@ -858,9 +872,9 @@ export default function App() {
             : <button onClick={() => setConfirmAll(true)} title="Doar pentru dumneavoastră">✓ Toate citite</button>)}
         </div>
         </div>
-        {shown.map(({ m, count, key, child }) => (
+        {shown.map(({ m, count, key, child, members }) => (
           <div key={m.id} className={`row ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
-            onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m))}>
+            onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m, members))}>
             <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
             <div className="row-top"><span className="from">{m.sent ? <><span className="sent-tag" title="Trimis din acest cont">📤 Trimis</span> către {senderName(m.to_addr.split(",")[0] ?? "")}</> : senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">
@@ -880,7 +894,7 @@ export default function App() {
                 ? <button className="ghost" title="Mă interesează din nou: mailurile de la acest expeditor revin în Inbox" onClick={(e) => { e.stopPropagation(); void interestedAgain(m); }}>↩</button>
                 : <button className="ghost" title="Nu mă interesează: citit și, doar pentru mine, mailurile de la acest expeditor (și cele viitoare) merg în „Nu mă interesează”" onClick={(e) => { e.stopPropagation(); void notInterested(m); }}>🚫</button>}
               <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
-              <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m); }}>{m.is_read ? "✉" : "✓"}</button>
+              <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m, members); }}>{m.is_read ? "✉" : "✓"}</button>
             </span>
           </div>
         ))}

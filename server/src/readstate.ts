@@ -2,14 +2,48 @@ import type { DB } from "./db.js";
 
 // Per-colleague read state. Reading a message marks it read only for that user;
 // the shared mailbox on Gmail/Cyberfolk is never touched.
+// The same mail often sits in several places (Cc to our own address, the same mail sent to
+// two of our mailboxes, a copy in Inbox and in a folder): reading one copy marks every copy
+// with the same Message-ID that this colleague can see, so it is not left bold elsewhere.
+export function sameMail(db: DB, userId: number, messageIds: number[]) {
+  const all = new Set(messageIds);
+  const find = db.prepare(
+    `SELECT c.id FROM messages m
+     JOIN messages c ON c.message_id = m.message_id AND c.id <> m.id
+     JOIN folders f ON f.id = c.folder_id
+     JOIN user_accounts ua ON ua.account_id = f.account_id AND ua.user_id = ?
+     WHERE m.id = ? AND m.message_id IS NOT NULL AND m.message_id <> ''`
+  );
+  for (const id of messageIds) for (const r of find.all(userId, id) as { id: number }[]) all.add(r.id);
+  return [...all];
+}
+
 export function markRead(db: DB, userId: number, messageIds: number[]) {
   const stmt = db.prepare("INSERT OR IGNORE INTO reads (user_id, message_id) VALUES (?, ?)");
-  db.transaction(() => messageIds.forEach((id) => stmt.run(userId, id)))();
+  db.transaction(() => sameMail(db, userId, messageIds).forEach((id) => stmt.run(userId, id)))();
 }
 
 export function markUnread(db: DB, userId: number, messageIds: number[]) {
   const stmt = db.prepare("DELETE FROM reads WHERE user_id = ? AND message_id = ?");
-  db.transaction(() => messageIds.forEach((id) => stmt.run(userId, id)))();
+  db.transaction(() => sameMail(db, userId, messageIds).forEach((id) => stmt.run(userId, id)))();
+}
+
+// A mail this colleague sent that comes back into one of our inboxes (Cc to our own
+// address, or sent to a colleague's mailbox) is already read for them, as in Outlook.
+// Copies the colleague has already read elsewhere also arrive read.
+export function markOwnAndKnownRead(db: DB, folderId: number, afterUid: number) {
+  db.prepare(
+    `INSERT OR IGNORE INTO reads (user_id, message_id)
+     SELECT s.user_id, m.id FROM messages m JOIN sent_by s ON s.message_id = m.message_id
+     WHERE m.folder_id = ? AND m.uid > ?`
+  ).run(folderId, afterUid);
+  db.prepare(
+    `INSERT OR IGNORE INTO reads (user_id, message_id)
+     SELECT DISTINCT r.user_id, m.id FROM messages m
+     JOIN messages o ON o.message_id = m.message_id AND o.id <> m.id
+     JOIN reads r ON r.message_id = o.id
+     WHERE m.folder_id = ? AND m.uid > ? AND m.message_id IS NOT NULL AND m.message_id <> ''`
+  ).run(folderId, afterUid);
 }
 
 // Snoozed mail ("amintește-mi") is hidden until its time, then comes back unread.

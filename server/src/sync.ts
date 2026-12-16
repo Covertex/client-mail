@@ -2,7 +2,7 @@ import { ImapFlow } from "imapflow";
 import { simpleParser } from "mailparser";
 import type { DB } from "./db.js";
 import { decrypt } from "./crypto.js";
-import { applyCutoffsToNewMail } from "./readstate.js";
+import { applyCutoffsToNewMail, markOwnAndKnownRead } from "./readstate.js";
 import { indexPendingInBackground } from "./search.js";
 import { readStored, saveAttachments, storeFull, sweepAttachments } from "./attachstore.js";
 
@@ -172,6 +172,7 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
               arrived.push({ uid: msg.uid, from: addr(env?.from), to: addr(env?.to), subject: env?.subject ?? "", date: new Date(env?.date ?? Date.now()).toISOString() });
             }
           }
+          if (arrived.length) markOwnAndKnownRead(db, folder.id, folder.last_uid);
           // New mail in the inbox (not the first download): rules, then notifications.
           if (isInbox && folder.last_uid > 0 && arrived.length) {
             const moved = await applyRules(db, client, acc.id, folder.id, arrived);
