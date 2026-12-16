@@ -204,6 +204,21 @@ export function openDb(file: string): DB {
   // Cc recipients, and the folded text used by search (see search.ts; NULL = to be filled).
   if (!mcols.has("cc_addr")) db.exec("ALTER TABLE messages ADD COLUMN cc_addr TEXT");
   if (!mcols.has("search_text")) db.exec("ALTER TABLE messages ADD COLUMN search_text TEXT");
+  // Search index (search.ts), kept out of the messages table: its search_text column sits
+  // after the mail bodies, so every search read every body from disk (10+ s, blocking the server).
+  // A trigram index finds any piece of a word without reading the whole text.
+  const hadIndex = !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'search_fts'").get();
+  db.exec(`
+    CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(text, tokenize = 'trigram');
+    CREATE TABLE IF NOT EXISTS search_pending (message_id INTEGER PRIMARY KEY);
+    CREATE TRIGGER IF NOT EXISTS search_new AFTER INSERT ON messages BEGIN
+      INSERT OR IGNORE INTO search_pending VALUES (new.id); END;
+    CREATE TRIGGER IF NOT EXISTS search_changed AFTER UPDATE OF subject, from_addr, to_addr, cc_addr, body_text, snippet, attachments ON messages BEGIN
+      INSERT OR IGNORE INTO search_pending VALUES (new.id); END;
+    CREATE TRIGGER IF NOT EXISTS search_gone AFTER DELETE ON messages BEGIN
+      DELETE FROM search_fts WHERE rowid = old.id; DELETE FROM search_pending WHERE message_id = old.id; END;
+  `);
+  if (!hadIndex) db.exec("INSERT OR IGNORE INTO search_pending SELECT id FROM messages");
   // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
   const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
   if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");

@@ -9,7 +9,7 @@ import { createFolder, describeError, loadAttachments, loadBody, warmBodies, ser
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
 import { encrypt } from "./crypto.js";
-import { excerpt, indexPending, likeArg, parseQuery } from "./search.js";
+import { excerpt, indexPending, likeArg, matchSql, parseQuery } from "./search.js";
 import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./access.js";
 import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
 import { diskInfo } from "./disk.js";
@@ -237,11 +237,11 @@ export function buildApp(db: DB, opts: Opts) {
       let ids = [...allowedAccounts(db, req.user.id)];
       if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
       if (!ids.length) return [];
-      indexPending(db);
+      indexPending(db, 500);
       const where = [`f.account_id IN (${ids.join(",")})`];
       const params: Record<string, unknown> = {};
       const terms = parseQuery(f.q);
-      const local = terms.map((t, i) => { params[`w${i}`] = likeArg(t); return `m.search_text LIKE @w${i} ESCAPE '\\'`; });
+      const local = matchSql(terms, params);
       // deep=1: also ask the mail servers (older mail, text not downloaded yet, Gmail's own search).
       const deepIds = f.deep && terms.length && opts.serverSearch ? await searchServers(ids, f.q) : [];
       if (local.length) where.push(deepIds.length ? `((${local.join(" AND ")}) OR m.id IN (${deepIds.join(",")}))` : local.join(" AND "));

@@ -365,6 +365,7 @@ export default function App() {
   const [searchTick, setSearchTick] = useState(0);
   const searchSeq = useRef(0);
   const [deepSearch, setDeepSearch] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
   const [hideAlerts, setHideAlerts] = useState("");
   const [newFolder, setNewFolder] = useState<{ accountId: number; name: string } | null>(null);
   const [push, setPush] = useState<"on" | "off" | "blocked" | "unsupported">("off");
@@ -429,11 +430,13 @@ export default function App() {
     if (!logged || !searching) { setResults(null); return; }
     // The personal views (flagged, categories…) always cover all mailboxes.
     const f: SearchFilters = { ...filters, ...view, accountId: view ? undefined : scopeAccount, q: search.trim() };
-    const t = setTimeout(() => { api.search(f).then((r) => { if (current()) setResults(r); }).catch(() => { if (current()) setResults(null); }); }, 300);
+    setSearchFailed(false);
+    // A failed search shows an empty list with a message, never the folder as if it were the results.
+    const t = setTimeout(() => { api.search(f).then((r) => { if (current()) setResults(r); }).catch(() => { if (current()) { setResults([]); setSearchFailed(true); } }); }, 300);
     // Then on the mail servers too (older mail, text not downloaded yet), once typing stops.
     const deep = !view && (f.q ?? "").length >= 3 ? setTimeout(() => {
       setDeepSearch(true);
-      api.search({ ...f, deep: true }).then((r) => { if (current()) setResults(r); }).catch(() => {}).finally(() => { if (current()) setDeepSearch(false); });
+      api.search({ ...f, deep: true }).then((r) => { if (current()) { setResults(r); setSearchFailed(false); } }).catch(() => {}).finally(() => { if (current()) setDeepSearch(false); });
     }, 1200) : undefined;
     return () => { clearTimeout(t); clearTimeout(deep); };
   }, [logged, searching, search, filters, view, searchTick, scopeAccount]);
@@ -833,7 +836,7 @@ export default function App() {
         <div className="list-top">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})${deepSearch ? " · caut și pe server…" : ""}` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
+          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})${deepSearch ? " · caut și pe server…" : searchFailed ? " · căutarea nu a reușit, încearcă din nou" : ""}` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
           <label className="filter" title="Grupează mailurile cu același subiect"><input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} /> Conversații</label>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
@@ -881,7 +884,7 @@ export default function App() {
             </span>
           </div>
         ))}
-        {!visible.length && <p className="empty">{onlyUnread ? "Niciun mesaj necitit." : "Niciun mesaj."}</p>}
+        {!visible.length && <p className="empty">{searching && !results ? "Se caută…" : searching && deepSearch ? "Caut și pe serverele de mail…" : onlyUnread ? "Niciun mesaj necitit." : "Niciun mesaj."}</p>}
         {hasMore && !search && <button className="ghost more" onClick={() => void loadMore()}>Încarcă mai multe…</button>}
       </section>
 
