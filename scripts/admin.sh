@@ -4,4 +4,5 @@
 set -euo pipefail
 set -a; . /etc/client-mail.env; set +a
 cd /opt/client-mail/server
-exec sudo -E -u clientmail node dist/admin.js "$@"
+# runuser păstrează variabilele încărcate mai sus (sudo -E e ignorat pe Ubuntu 26.04).
+exec runuser -u clientmail -- node dist/admin.js "$@"
