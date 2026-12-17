@@ -22,6 +22,28 @@ export interface AccountRow {
 // INBOX.Sent etc.; special-use flags let us find them on both.
 const WANTED = new Set(["\\Inbox", "\\Sent", "\\Drafts", "\\Junk", "\\Trash"]);
 const INITIAL_DAYS = Number(process.env.INITIAL_SYNC_DAYS ?? 90);
+// First download of a folder: at most this many of the recent mails (a big Gmail "Sent"
+// can hold 100,000+), and the last INITIAL_FALLBACK mails when none is recent.
+const INITIAL_MAX = Number(process.env.INITIAL_SYNC_MAX ?? 2000);
+const INITIAL_FALLBACK = Number(process.env.INITIAL_SYNC_FALLBACK ?? 200);
+
+// UID SEARCH that never passes a refusal off as "no mail": imapflow answers false when
+// the server says NO/BAD, which `|| []` used to turn into an empty folder, silently.
+export async function uidSearch(client: ImapFlow, query: Record<string, unknown>): Promise<number[]> {
+  const r = await client.search(query, { uid: true });
+  if (!Array.isArray(r)) throw new Error(`Serverul a refuzat căutarea în dosar (SEARCH ${JSON.stringify(query)})`);
+  return r;
+}
+
+// UIDs to download the first time we see a folder (or after a reset): the mail of the
+// last INITIAL_DAYS days, capped at INITIAL_MAX; if none, the last INITIAL_FALLBACK mails.
+// Never the whole history.
+export async function recentUids(client: ImapFlow, exists: number): Promise<number[]> {
+  if (!exists) return [];
+  const since = await uidSearch(client, { since: new Date(Date.now() - INITIAL_DAYS * 86400_000) });
+  if (since.length) return since.sort((a, b) => a - b).slice(-INITIAL_MAX);
+  return (await uidSearch(client, { seq: `${Math.max(1, exists - INITIAL_FALLBACK + 1)}:*` })).sort((a, b) => a - b);
+}
 
 export function imapClient(acc: AccountRow) {
   return new ImapFlow({
@@ -130,27 +152,39 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
          ON CONFLICT(account_id, path) DO UPDATE SET name = excluded.name, special_use = excluded.special_use, delimiter = excluded.delimiter`
       ).run(acc.id, box.path, box.name, special ?? null, box.delimiter ?? "/");
       const folder = db
-        .prepare("SELECT id, uid_validity, last_uid FROM folders WHERE account_id = ? AND path = ?")
-        .get(acc.id, box.path) as { id: number; uid_validity: string | null; last_uid: number };
+        .prepare("SELECT id, uid_validity, last_uid, (SELECT COUNT(*) FROM messages m WHERE m.folder_id = folders.id) AS local FROM folders WHERE account_id = ? AND path = ?")
+        .get(acc.id, box.path) as { id: number; uid_validity: string | null; last_uid: number; local: number };
+      const setFolderState = db.prepare("UPDATE folders SET last_error = ?, last_sync_at = datetime('now') WHERE id = ?");
 
       // One folder failing (e.g. a Gmail label the server refuses) must not stop the others.
       try {
         const lock = await client.getMailboxLock(box.path);
         try {
           const mb = client.mailbox;
-          if (!mb) continue;
+          if (!mb) throw new Error("Dosarul nu s-a putut deschide (SELECT)");
           const validity = String(mb.uidValidity);
+          const exists = mb.exists ?? 0;
+          const state = `EXISTS=${exists} UIDNEXT=${mb.uidNext} UIDVALIDITY=${validity}; în baza de date: last_uid=${folder.last_uid} uid_validity=${folder.uid_validity} mesaje=${folder.local}`;
           if (folder.uid_validity && folder.uid_validity !== validity) {
             // Server renumbered the folder: drop our copy and re-fetch.
+            console.warn(`[sync] ${acc.email} ${box.path}: UIDVALIDITY schimbat, reîncarc (${state})`);
             db.prepare("DELETE FROM messages WHERE folder_id = ?").run(folder.id);
+            folder.last_uid = 0;
+            folder.local = 0;
+          }
+          // Stuck folder: we believe we have seen everything up to last_uid, yet we hold no
+          // mail while the server has some (e.g. an earlier refused search emptied it).
+          // Only UIDs above last_uid would ever be fetched, so it would stay empty forever.
+          if (folder.last_uid > 0 && folder.local === 0 && exists > 0) {
+            console.warn(`[sync] ${acc.email} ${box.path}: dosar gol local, dar plin pe server; reîncarc mesajele recente (${state})`);
             folder.last_uid = 0;
           }
 
-          const range = folder.last_uid > 0
-            ? { uid: `${folder.last_uid + 1}:*` }
-            : { since: new Date(Date.now() - INITIAL_DAYS * 86400_000) };
-          const uids = (await client.search(range, { uid: true })) || [];
-          const fresh = uids.filter((u) => u > folder.last_uid);
+          const initial = folder.last_uid === 0;
+          const fresh = initial
+            ? await recentUids(client, exists)
+            : (await uidSearch(client, { uid: `${folder.last_uid + 1}:*` })).filter((u) => u > folder.last_uid);
+          if (initial) console.log(`[sync] ${acc.email} ${box.path}: prima încărcare, aduc ${fresh.length} mesaje recente (${state})`);
 
           const insert = db.prepare(
             `INSERT OR IGNORE INTO messages
@@ -178,22 +212,29 @@ export async function syncAccount(db: DB, acc: AccountRow, opts: { inboxOnly?: b
             const moved = await applyRules(db, client, acc.id, folder.id, arrived);
             onNewMail?.(acc.id, arrived.filter((m) => !moved.has(m.uid)));
           }
-          // Drop messages deleted on the server (e.g. by someone using webmail).
-          if (folder.last_uid > 0) {
-            const all = new Set((await client.search({ all: true }, { uid: true })) || []);
+          // Drop messages deleted on the server (e.g. by someone using webmail). Only the UID
+          // range we hold is checked, and a refused search throws instead of reading as
+          // "everything was deleted" (which used to empty the folder for good).
+          if (!initial && folder.local > 0) {
             const local = db.prepare("SELECT id, uid FROM messages WHERE folder_id = ?").all(folder.id) as { id: number; uid: number }[];
+            const minUid = Math.min(...local.map((m) => m.uid));
+            const all = new Set(await uidSearch(client, { uid: `${minUid}:*` }));
             const del = db.prepare("DELETE FROM messages WHERE id = ?");
             db.transaction(() => local.filter((m) => !all.has(m.uid)).forEach((m) => del.run(m.id)))();
           }
           db.prepare("UPDATE folders SET uid_validity = ?, last_uid = ? WHERE id = ?").run(validity, maxUid, folder.id);
+          setFolderState.run(null, folder.id);
           await prefetchBodies(db, client, folder.id).catch((e) => console.error(`[sync] prefetch ${box.path}:`, e));
         } finally {
           lock.release();
         }
       } catch (e) {
-        if (isInbox) throw e;
-        failed.push(`${box.path}: ${(e as Error & { responseText?: string }).responseText ?? describeError(e)}`);
+        // Saved on the folder and shown next to it, never swallowed.
+        const why = describeError(e);
+        setFolderState.run(why.slice(0, 600), folder.id);
         console.error(`[sync] ${acc.email} folder ${box.path}:`, e);
+        if (isInbox) throw e;
+        failed.push(`${box.path}: ${why}`);
       }
     }
     opts.onProgress?.(wanted.length, wanted.length);

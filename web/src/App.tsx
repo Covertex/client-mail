@@ -899,6 +899,7 @@ export default function App() {
           </div>
         ))}
         {!visible.length && <p className="empty">{searching && !results ? "Se caută…" : searching && deepSearch ? "Caut și pe serverele de mail…" : onlyUnread ? "Niciun mesaj necitit." : "Niciun mesaj."}</p>}
+        {!searching && folder?.last_error && <p className="empty">⚠ Dosarul nu s-a putut sincroniza: {folder.last_error}</p>}
         {hasMore && !search && <button className="ghost more" onClick={() => void loadMore()}>Încarcă mai multe…</button>}
       </section>
 

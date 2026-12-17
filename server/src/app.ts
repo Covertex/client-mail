@@ -140,7 +140,7 @@ export function buildApp(db: DB, opts: Opts) {
            ORDER BY o.position IS NULL, o.position, a.name`
         )
         .all(req.user.id) as any[]).filter((a) => allowed.has(a.id));
-      const folders = db.prepare("SELECT id, account_id, path, name, special_use, delimiter FROM folders").all() as any[];
+      const folders = db.prepare("SELECT id, account_id, path, name, special_use, delimiter, last_error, last_sync_at FROM folders").all() as any[];
       const hiddenF = new Set((db.prepare("SELECT folder_id FROM hidden_folders WHERE user_id = ?").all(req.user.id) as { folder_id: number }[]).map((r) => r.folder_id));
       const unread = new Map(unreadCounts(db, req.user.id).map((r) => [r.folder_id, r.unread]));
       return accounts.map((a) => ({

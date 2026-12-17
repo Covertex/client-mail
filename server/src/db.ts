@@ -232,6 +232,9 @@ export function openDb(file: string): DB {
   // Folder hierarchy separator ("/" on Gmail, "." on many cPanel servers).
   const fcols = new Set((db.prepare("PRAGMA table_info(folders)").all() as { name: string }[]).map((c) => c.name));
   if (!fcols.has("delimiter")) db.exec("ALTER TABLE folders ADD COLUMN delimiter TEXT");
+  // Why the folder's last sync failed (NULL = fine) and when it was last checked.
+  if (!fcols.has("last_error")) db.exec("ALTER TABLE folders ADD COLUMN last_error TEXT");
+  if (!fcols.has("last_sync_at")) db.exec("ALTER TABLE folders ADD COLUMN last_sync_at TEXT");
   // Company part of the signature, per mail account. On first start, the company details
   // colleagues already had in their own signatures are copied to every account.
   const acols = new Set((db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name));
