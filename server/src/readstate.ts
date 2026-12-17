@@ -60,14 +60,22 @@ export function wakeReminders(db: DB) {
 }
 
 // Mail from a sender on the colleague's "Nu mă interesează" list ("Name <addr>" or a bare address).
-const IGNORED = `EXISTS (SELECT 1 FROM ignored_senders i WHERE i.user_id = @u
-  AND (lower(trim(m.from_addr)) = i.sender OR instr(lower(m.from_addr), '<' || i.sender || '>') > 0))`;
+// Never in Sent/Drafts: there the sender is our own mailbox, and ignoring it would hide
+// everything the team sent (it happened with office@covertex.ro).
+const IGNORED = `(EXISTS (SELECT 1 FROM ignored_senders i WHERE i.user_id = @u
+  AND (lower(trim(m.from_addr)) = i.sender OR instr(lower(m.from_addr), '<' || i.sender || '>') > 0))
+  AND NOT EXISTS (SELECT 1 FROM folders sf WHERE sf.id = m.folder_id AND sf.special_use IN ('\\Sent', '\\Drafts')))`;
 const NOT_HIDDEN = "NOT EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u)";
 const VISIBLE = `${NOT_HIDDEN}
   AND NOT EXISTS (SELECT 1 FROM user_marks s WHERE s.message_id = m.id AND s.user_id = @u AND s.remind_at IS NOT NULL)
   AND NOT ${IGNORED}`;
 
 export const senderAddress = (from: string | null) => ((from ?? "").match(/<([^>]+)>/)?.[1] ?? from ?? "").trim().toLowerCase();
+
+// Our own mailboxes' addresses (an account's email or login), which can't be "Nu mă interesează".
+export function isOwnMailbox(db: DB, address: string) {
+  return !!db.prepare("SELECT 1 FROM accounts WHERE lower(email) = ? OR lower(username) = ?").get(address, address);
+}
 
 export function ignoreSender(db: DB, userId: number, sender: string, ignored: boolean) {
   if (ignored) db.prepare("INSERT OR IGNORE INTO ignored_senders (user_id, sender) VALUES (?, ?)").run(userId, sender);
