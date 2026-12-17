@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { ignoreSender, ignoredSenders, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { ignoreSender, ignoredSenders, isOwnMailbox, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { createFolder, describeError, loadAttachments, loadBody, warmBodies, serverSearch, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
@@ -286,6 +286,7 @@ export function buildApp(db: DB, opts: Opts) {
       if (!allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
       const sender = senderAddress((db.prepare("SELECT from_addr FROM messages WHERE id = ?").get(id) as { from_addr: string | null }).from_addr);
       if (!/^[^\s@]+@[^\s@]+$/.test(sender)) return reply.code(400).send({ error: "Expeditorul nu are o adresă de mail validă" });
+      if (isOwnMailbox(db, sender)) return reply.code(400).send({ error: "Este adresa unui cont din aplicație: mailurile lui nu pot fi ascunse cu „Nu mă interesează”" });
       markRead(db, req.user.id, [id]);
       ignoreSender(db, req.user.id, sender, true);
       return { sender };

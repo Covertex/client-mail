@@ -274,6 +274,8 @@ export function openDb(file: string): DB {
       db.prepare("INSERT INTO settings (key, value) VALUES ('reads_copies_migrated', '1')").run();
     })();
   }
+  // Our own mailboxes can't be on a "Nu mă interesează" list (it hid their whole Sent folder).
+  db.exec("DELETE FROM ignored_senders WHERE sender IN (SELECT lower(email) FROM accounts UNION SELECT lower(username) FROM accounts)");
   // A newly added mailbox shows up for every admin (who can untick it in Administrare).
   db.exec(`CREATE TRIGGER IF NOT EXISTS new_account_to_admins AFTER INSERT ON accounts BEGIN
     INSERT OR IGNORE INTO user_accounts (user_id, account_id) SELECT id, NEW.id FROM users WHERE is_admin = 1;
