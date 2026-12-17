@@ -48,8 +48,8 @@ export function AccountFolders({ account, folderId, onOpen, onHide }: {
     <div key={f.id} className={`folder-row ${f.hidden ? "is-hidden" : ""}`} style={{ paddingLeft: depth * 12 }}>
       {extra}
       {editing && <input type="checkbox" title="Arată în listă" checked={!f.hidden} onChange={(e) => onHide(f, !e.target.checked)} />}
-      <button className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => onOpen(f)}>
-        <span>{label}</span>
+      <button className={`folder ${f.id === folderId ? "active" : ""}`} onClick={() => onOpen(f)} title={f.last_error ? `Eroare la sincronizare: ${f.last_error}` : undefined}>
+        <span>{label}{f.last_error && " ⚠"}</span>
         {f.unread > 0 && f.special_use !== "\\Sent" && f.special_use !== "\\Drafts" && <b>{f.unread}</b>}
       </button>
     </div>

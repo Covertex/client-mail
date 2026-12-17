@@ -2,7 +2,9 @@ import { get, set } from "idb-keyval";
 
 const BASE = import.meta.env.VITE_API_URL ?? "";
 
-export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number; delimiter?: string | null; hidden?: boolean }
+export interface Folder { id: number; account_id: number; path: string; name: string; special_use: string | null; unread: number; delimiter?: string | null; hidden?: boolean;
+  // Why the last sync of this folder failed (null = fine).
+  last_error?: string | null }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
 export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number; folder_id?: number;
   categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string;
