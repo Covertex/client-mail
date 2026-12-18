@@ -337,6 +337,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [confirmTake, setConfirmTake] = useState(false);
+  const [confirmDanger, setConfirmDanger] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [scheduled, setScheduled] = useState<Scheduled[]>([]);
@@ -526,7 +527,8 @@ export default function App() {
     // Show the header at once; the text follows as soon as it arrives.
     openIdRef.current = m.id;
     setOpen({ id: m.id, folder_id: m.folder_id ?? folderId ?? 0, subject: m.subject, from_addr: m.from_addr, to_addr: m.to_addr, date: m.date,
-      message_id: null, body: null, readBy: [], claim: m.claimed_by ? { name: m.claimed_by, at: "", mine: !!m.claimed_by_me } : null, loading: true });
+      message_id: null, body: null, readBy: [], claim: m.claimed_by ? { name: m.claimed_by, at: "", mine: !!m.claimed_by_me } : null,
+      danger: m.danger_by ? { name: m.danger_by, at: "", mine: false } : null, loading: true });
     if (!m.is_read) setMessages((ms) => ms.map((x) => (x.id === m.id ? { ...x, is_read: 1 } : x)));
     // Opened before on this device: show that copy at once, then refresh it from the server.
     void api.messageSaved(m.id).then((saved) => {
@@ -558,6 +560,25 @@ export default function App() {
       setMessages((ms) => ms.map((x) => (x.id === open.id ? { ...x, claimed_by: r.claim?.name ?? null, claimed_by_me: r.claim?.mine ? 1 : 0 } : x)));
       setConfirmTake(false);
     } catch (e) { setToast((e as Error).message); void api.message(open.id).then((r) => setOpen(r.data)).catch(() => {}); }
+  };
+  // "⚠ Periculos": a red warning for every colleague (phishing, virus).
+  const setDanger = async (on: boolean) => {
+    if (!open) return;
+    try {
+      const id = open.id;
+      const r = on ? await api.markDanger(id) : await api.clearDanger(id);
+      // The mail may have finished loading meanwhile: keep that, only change the warning.
+      setOpen((cur) => (cur?.id === id ? { ...cur, danger: r.danger } : cur));
+      const mid = open.message_id ?? rowOf(id)?.message_id;
+      setMessages((ms) => ms.map((x) => (x.id === id || (mid && x.message_id === mid) ? { ...x, danger_by: r.danger?.name ?? null } : x)));
+      setConfirmDanger(false);
+      if (on) setToast("Mailul este marcat periculos pentru toți colegii.");
+    } catch (e) { setToast((e as Error).message); }
+  };
+  // Opening an attachment of a dangerous mail needs an explicit yes.
+  const attGuard = (go: () => void) => {
+    if (open?.danger && !window.confirm(`⚠ ATENȚIE: ${open.danger.name} a marcat acest mail ca PERICULOS (posibil virus sau înșelătorie).\n\nNu deschideți atașamentul decât dacă știți sigur că e în regulă.\n\nÎl deschideți totuși?`)) return;
+    go();
   };
   const deleteForMe = async (m: { id: number }) => {
     const removed = messages.find((x) => x.id === m.id);
@@ -875,12 +896,13 @@ export default function App() {
         </div>
         </div>
         {shown.map(({ m, count, key, child, members }) => (
-          <div key={m.id} className={`row ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
+          <div key={m.id} className={`row ${m.danger_by ? "danger" : ""} ${child ? "child" : ""} ${m.is_read ? "" : "unread"} ${open?.id === m.id ? "active" : ""} ${selected.has(m.id) ? "picked" : ""}`}
             onClick={(e) => (e.ctrlKey || e.metaKey || e.shiftKey || selected.size ? pick(m, e.shiftKey) : void openMessage(m, members))}>
             <input type="checkbox" className="pick" checked={selected.has(m.id)} onClick={(e) => { e.stopPropagation(); pick(m, e.shiftKey); }} onChange={() => {}} />
             <div className="row-top"><span className="from">{m.sent ? <><span className="sent-tag" title="Trimis din acest cont">📤 Trimis</span> către {senderName(m.to_addr.split(",")[0] ?? "")}</> : senderName(m.from_addr)}</span><span className="date">{formatDate(m.date)}</span></div>
             <div className="row-subject">
               {count > 1 && <button className="ghost thread-count" title="Arată toată conversația" onClick={(e) => { e.stopPropagation(); setExpanded(expanded === key ? null : key); }}>{expanded === key ? "▾" : "▸"} {count}</button>}
+              {m.danger_by && <span className="danger-tag" title={`Marcat periculos de ${m.danger_by}`}>⚠ PERICULOS</span>}
               {m.has_attachments ? "📎 " : ""}{m.subject || "(fără subiect)"}
               {!!m.flagged && <span className="flag" title="Steguleț">⚑</span>}
               {!!m.reminded && <span className="remind" title="Amintire">⏰</span>}
@@ -909,6 +931,15 @@ export default function App() {
         {open ? (
           <>
             <button className="ghost back" onClick={() => setOpen(null)}>‹ Înapoi</button>
+            {open.danger && (
+              <div className="danger-bar" role="alert">
+                <span>⚠ <b>MAIL PERICULOS</b> — marcat de {open.danger.mine ? "dumneavoastră" : <b>{open.danger.name}</b>}{open.danger.at && ` (${new Date(open.danger.at.replace(" ", "T") + "Z").toLocaleString("ro-RO")})`}.
+                  Posibil virus sau înșelătorie: nu deschideți atașamentele, nu apăsați pe linkuri și nu răspundeți.</span>
+                {(open.danger.mine || session.isAdmin) && (confirmDanger
+                  ? <button onClick={() => void setDanger(false)}>Sigur nu e periculos?</button>
+                  : <button onClick={() => setConfirmDanger(true)}>Nu e periculos</button>)}
+              </div>
+            )}
             <h2>{open.subject || "(fără subiect)"}</h2>
             <div className="meta">
               <div><b>{open.from_addr}</b></div>
@@ -940,6 +971,7 @@ export default function App() {
               {rowOf(open.id)?.sent ? null : view?.ignored
                 ? <button className="right" onClick={() => open && void interestedAgain(open)} title="Mailurile de la acest expeditor revin în Inbox">↩ Mă interesează din nou</button>
                 : <button className="right" onClick={() => open && void notInterested(open)} title="Doar pentru dumneavoastră: citit, iar mailurile de la acest expeditor (și cele viitoare, din toate conturile) merg în „Nu mă interesează”. Colegii le văd în continuare.">🚫 Nu mă interesează</button>}
+              {!open.danger && !rowOf(open.id)?.sent && <button className="warn" onClick={() => void setDanger(true)} title="Avertizează toți colegii: mail cu virus sau înșelătorie (phishing). Apare cu roșu la toți.">⚠ Periculos</button>}
               <button onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
             </div>
             <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />
@@ -947,10 +979,10 @@ export default function App() {
               <div className="att-list">
                 {open.body.attachments.map((a) => (
                   <span key={a.index} className="att att-pair">
-                    <button className="att-open" title="Deschide" onClick={() => setViewing({ messageId: open.id, ...a })}>
+                    <button className="att-open" title="Deschide" onClick={() => attGuard(() => setViewing({ messageId: open.id, ...a }))}>
                       📎 {a.filename} <span className="muted">{formatSize(a.size)}</span></button>
-                    <button className="att-dl" title="Deschide" onClick={() => setViewing({ messageId: open.id, ...a })}>👁 Deschide</button>
-                    <button className="att-dl" title="Descarcă" aria-label={`Descarcă ${a.filename}`} onClick={() => void downloadAttachment(open.id, a.index, a.filename).catch((e) => setToast((e as Error).message))}>⬇ Descarcă</button>
+                    <button className="att-dl" title="Deschide" onClick={() => attGuard(() => setViewing({ messageId: open.id, ...a }))}>👁 Deschide</button>
+                    <button className="att-dl" title="Descarcă" aria-label={`Descarcă ${a.filename}`} onClick={() => attGuard(() => void downloadAttachment(open.id, a.index, a.filename).catch((e) => setToast((e as Error).message)))}>⬇ Descarcă</button>
                   </span>
                 ))}
               </div>

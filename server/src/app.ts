@@ -4,7 +4,7 @@ import cors from "@fastify/cors";
 import bcrypt from "bcryptjs";
 import { z, ZodError } from "zod";
 import type { DB } from "./db.js";
-import { ignoreSender, ignoredSenders, isOwnMailbox, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
+import { ignoreSender, ignoredSenders, isOwnMailbox, senderAddress, applyCutoffsForUser, queryMessages, saveCategories, setMarks, userCategories, claim, getClaim, type Claim, getDanger, markDanger, clearDanger, type Danger, listMessages, markFolderRead, sentReplies, readCutoffs, setReadCutoff, markRead, markUnread, readers, release, setHidden, unreadCounts } from "./readstate.js";
 import { createFolder, describeError, loadAttachments, loadBody, warmBodies, serverSearch, moveMessages, runSync, syncAccount, type AccountRow, type SyncProgress } from "./sync.js";
 import { saveSubscription, vapidKeys } from "./push.js";
 import { sendMail } from "./send.js";
@@ -43,6 +43,7 @@ interface Opts {
 }
 
 const claimView = (c: Claim | undefined, me: number) => (c ? { name: c.display_name, at: c.claimed_at, mine: c.user_id === me } : null);
+const dangerView = (d: Danger | undefined, me: number) => (d ? { name: d.display_name, at: d.marked_at, mine: d.user_id === me } : null);
 
 export function buildApp(db: DB, opts: Opts) {
   // Bodies can carry the original mail's pictures, so allow larger requests.
@@ -190,7 +191,7 @@ export function buildApp(db: DB, opts: Opts) {
       const meta = db.prepare("SELECT id, folder_id, subject, from_addr, to_addr, cc_addr, date, has_attachments, message_id FROM messages WHERE id = ?").get(id);
       const body = await getBody(db, id);
       markRead(db, req.user.id, [id]);
-      return { ...(meta as object), body, readBy: readers(db, id), claim: claimView(getClaim(db, id), req.user.id) };
+      return { ...(meta as object), body, readBy: readers(db, id), claim: claimView(getClaim(db, id), req.user.id), danger: dangerView(getDanger(db, id), req.user.id) };
     });
 
     // Address book built from the mail the colleague can see: who wrote to us and
@@ -405,6 +406,24 @@ export function buildApp(db: DB, opts: Opts) {
       if (acc === undefined || !allowedAccounts(db, req.user.id).has(acc)) return forbidden(reply);
       if (!release(db, req.user.id, id, isAdmin(db, req.user.id))) return reply.code(403).send({ error: "Doar cine l-a preluat (sau un administrator) îl poate elibera" });
       return { claim: null };
+    });
+
+    // "⚠ Periculos": warn every colleague about a phishing / virus mail, or take the warning off.
+    priv.post("/api/messages/:id/danger", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const allowed = allowedAccounts(db, req.user.id);
+      const acc = messageAccount(db, id);
+      if (acc === undefined || !allowed.has(acc)) return forbidden(reply);
+      return { danger: dangerView(markDanger(db, req.user.id, id, allowed), req.user.id) };
+    });
+
+    priv.delete("/api/messages/:id/danger", async (req, reply) => {
+      const { id } = z.object({ id: z.coerce.number() }).parse(req.params);
+      const allowed = allowedAccounts(db, req.user.id);
+      const acc = messageAccount(db, id);
+      if (acc === undefined || !allowed.has(acc)) return forbidden(reply);
+      if (!clearDanger(db, req.user.id, id, isAdmin(db, req.user.id), allowed)) return reply.code(403).send({ error: "Doar cine l-a marcat (sau un administrator) poate scoate avertizarea" });
+      return { danger: null };
     });
 
     // Folders a colleague hides from their own sidebar (others still see them).

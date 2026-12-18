@@ -7,10 +7,12 @@ export interface Folder { id: number; account_id: number; path: string; name: st
   last_error?: string | null }
 export interface Account { id: number; name: string; email: string; last_error: string | null; folders: Folder[] }
 export interface MessageRow { id: number; subject: string; from_addr: string; to_addr: string; date: string; snippet: string | null; has_attachments: number; flagged: number; is_read: number; claimed_by?: string | null; claimed_by_me?: number; folder_id?: number;
+  // "⚠ Periculos": the colleague who warned everyone about this mail.
+  danger_by?: string | null; message_id?: string | null;
   categories?: string; remind_at?: string | null; reminded?: number; folder_name?: string; account_name?: string;
   // 1 for a reply sent from this mailbox, added to the list when "Conversații" is on.
   sent?: number }
-export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; cc_addr?: string | null; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; loading?: boolean }
+export interface MessageFull { id: number; folder_id: number; subject: string; from_addr: string; to_addr: string; cc_addr?: string | null; date: string; message_id: string | null; body: { html: string | null; text: string | null; attachments?: AttachmentInfo[] } | null; readBy: { display_name: string; read_at: string }[]; claim?: Claim | null; danger?: Claim | null; loading?: boolean }
 // "Mă ocup eu": who on the team is handling a message.
 export interface Claim { name: string; at: string; mine: boolean }
 
@@ -80,6 +82,9 @@ export const api = {
   hide: (ids: number[], hidden: boolean) => queued("/api/messages/hide", { ids, hidden }),
   claim: (id: number, takeOver = false) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "POST", body: JSON.stringify({ takeOver }) }),
   release: (id: number) => call<{ claim: Claim | null }>(`/api/messages/${id}/claim`, { method: "DELETE", body: "{}" }),
+  // "⚠ Periculos": warns every colleague (phishing, virus); same name/at/mine shape as a claim.
+  markDanger: (id: number) => call<{ danger: Claim | null }>(`/api/messages/${id}/danger`, { method: "POST", body: "{}" }),
+  clearDanger: (id: number) => call<{ danger: Claim | null }>(`/api/messages/${id}/danger`, { method: "DELETE", body: "{}" }),
   // Signature and original mail (as HTML) for the one editable body of a reply.
   composeStart: (quote?: { messageId: number; kind: "reply" | "forward" }, accountId?: number) =>
     call<{ signatureHtml: string | null; quoteHtml: string | null }>("/api/compose/start", { method: "POST", body: JSON.stringify({ quote, accountId }) }),

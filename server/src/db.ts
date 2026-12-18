@@ -186,6 +186,13 @@ CREATE TABLE IF NOT EXISTS claims (
   claimed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- "⚠ Periculos": a colleague warns everyone that a mail is phishing / carries a virus.
+CREATE TABLE IF NOT EXISTS dangers (
+  message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  marked_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- The core feature: read state per colleague, independent of the IMAP \\Seen flag.
 CREATE TABLE IF NOT EXISTS reads (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

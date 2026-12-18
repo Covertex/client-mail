@@ -82,6 +82,8 @@ const hiddenBy = new Map<string, Set<number>>();
 // "Mă ocup eu" in the demo: Ana has already taken the samples request.
 const claims = new Map<number, { user: string; at: string }>([[6, { user: "ana", at: new Date(now - 40 * 60_000).toISOString().slice(0, 19).replace("T", " ") }]]);
 const claimOf = (id: number) => { const c = claims.get(id); if (!c) return null; return { name: users.find((u) => u.username === c.user)!.display_name, at: c.at, mine: c.user === current }; };
+const dangers = new Map<number, { user: string; at: string }>();
+const dangerOf = (id: number) => { const c = dangers.get(id); if (!c) return null; return { name: users.find((u) => u.username === c.user)!.display_name, at: c.at, mine: c.user === current }; };
 // Personal marks in the demo: flag, categories, snooze.
 type Mk = { flagged: number; categories: string; remind_at: string | null; reminded: number };
 const marksBy = new Map<string, Map<number, Mk>>();
@@ -128,7 +130,7 @@ export const api = {
     return delay({ marked: ids.length });
   },
   messages: (folderId: number, unread = false, withSent = false) => {
-    const row = ({ body: _b, html: _h, att: _a, ...m }: (typeof msgs)[number]) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, ...mk(m.id) });
+    const row = ({ body: _b, html: _h, att: _a, ...m }: (typeof msgs)[number]) => ({ ...m, is_read: mine().has(m.id) ? 1 : 0, claimed_by: claimOf(m.id)?.name ?? null, claimed_by_me: claimOf(m.id)?.mine ? 1 : 0, danger_by: dangerOf(m.id)?.name ?? null, ...mk(m.id) });
     const list = msgs.filter((m) => m.folder_id === folderId && !myHidden().has(m.id) && !snoozed(m.id) && !ignored(m) && (!unread || !mine().has(m.id))).sort((a, b) => b.date.localeCompare(a.date));
     // Like the server: with "Conversații", the replies sent from this mailbox join their threads.
     const f = folders.find((x) => x.id === folderId);
@@ -152,7 +154,7 @@ export const api = {
     const readBy = users.filter((u) => reads.get(u.username)?.has(id))
       .map((u) => ({ display_name: u.display_name, read_at: reads.get(u.username)!.get(id)! }))
       .sort((a, b) => a.read_at.localeCompare(b.read_at));
-    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body, attachments: m.att ?? [] }, readBy, claim: claimOf(id) });
+    return ok<MessageFull>({ ...m, body: { html: m.html ?? null, text: m.body, attachments: m.att ?? [] }, readBy, claim: claimOf(id), danger: dangerOf(id) });
   },
   async claim(id: number, takeOver = false) {
     const c = claims.get(id);
@@ -161,6 +163,11 @@ export const api = {
     return delay({ claim: claimOf(id) });
   },
   async release(id: number) { claims.delete(id); return delay({ claim: null }); },
+  async markDanger(id: number) {
+    if (!dangers.has(id)) dangers.set(id, { user: current!, at: new Date().toISOString().slice(0, 19).replace("T", " ") });
+    return delay({ danger: dangerOf(id) });
+  },
+  async clearDanger(id: number) { dangers.delete(id); return delay({ danger: null }); },
   async hide(ids: number[], hidden: boolean) {
     ids.forEach((id) => (hidden ? myHidden().add(id) : myHidden().delete(id)));
     return delay({ queued: false });
