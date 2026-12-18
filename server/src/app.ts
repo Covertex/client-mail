@@ -14,6 +14,7 @@ import { allowedAccounts, folderAccount, isAdmin, messageAccount } from "./acces
 import { buildBody, combineSignature, companySchema, inlineImages, parseCompany, parseSignature, quoteParts, signatureHtml, signatureSchema } from "./signature.js";
 import { diskInfo } from "./disk.js";
 import { draftReply, getApiKey, setApiKey, splitNote, DRAFT_MODEL } from "./draft.js";
+import { translateMail, htmlToText, LANGUAGES, type Lang } from "./translate.js";
 
 declare module "@fastify/jwt" {
   interface FastifyJWT {
@@ -34,6 +35,7 @@ interface Opts {
   // Called with the mail accounts something was just sent from (index.ts syncs their Sent folder).
   afterSend?: (accountIds: number[]) => void;
   draftReply?: typeof draftReply;
+  translateMail?: typeof translateMail;
   // Background download of the bodies of mails just listed (index.ts passes sync.ts's warmBodies).
   warmBodies?: typeof warmBodies;
   // Search on the mail servers (sync.ts); off in tests unless given.
@@ -53,6 +55,7 @@ export function buildApp(db: DB, opts: Opts) {
   const sync = opts.syncAccount ?? syncAccount;
   const syncNow = opts.runSync ?? runSync;
   const draft = opts.draftReply ?? draftReply;
+  const translate = opts.translateMail ?? translateMail;
   const warm = (ids: number[]) => { try { opts.warmBodies?.(db, ids); } catch (e) { console.error("[warm]", e); } };
   // flush() returns the mail accounts it sent from (their Sent folder is synced right after).
   const outboxRunner = { flush: async (): Promise<number[]> => [] };
@@ -129,6 +132,18 @@ export function buildApp(db: DB, opts: Opts) {
         original = { from: m.from_addr, subject: m.subject, date: m.date, text };
       }
       return splitNote(await draft(db, { userName: req.user.name, fromAccount: acc, original, notes: d.notes }));
+    });
+
+    // AI translation of a received mail, only for the colleague reading it. Nothing is sent or saved.
+    priv.post("/api/translate", async (req, reply) => {
+      const d = z.object({ messageId: z.number(), lang: z.enum(Object.keys(LANGUAGES) as [Lang, ...Lang[]]).default("ro") }).parse(req.body);
+      const mAcc = messageAccount(db, d.messageId);
+      if (mAcc === undefined || !allowedAccounts(db, req.user.id).has(mAcc)) return forbidden(reply);
+      const m = db.prepare("SELECT subject FROM messages WHERE id = ?").get(d.messageId) as { subject: string | null };
+      const body = await getBody(db, d.messageId);
+      const text = body?.text?.trim() || htmlToText(body?.html ?? "");
+      if (!text && !m.subject) return reply.code(422).send({ error: "Mailul nu are text de tradus." });
+      return { text: await translate(db, { subject: m.subject ?? "", text, lang: d.lang }) };
     });
 
     priv.get("/api/accounts", async (req) => {

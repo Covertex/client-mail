@@ -295,6 +295,12 @@ export const api = {
 };
 let demoAiKey: string | null = "demo";
 (api as any).me = () => delay({ name: me()?.display_name ?? "", isAdmin: !!me()?.is_admin, aiEnabled: !!demoAiKey, signature: me()?.signature ?? null });
+// Simulated translation for the demo: the real app asks Claude on the server.
+(api as any).translate = async (messageId: number, lang: string) => {
+  const m = msgs.find((x) => x.id === messageId);
+  await new Promise((r) => setTimeout(r, 800));
+  return { text: `Subiect: ${m?.subject ?? ""}\n\n[Demonstrație: aici apare traducerea mailului în limba aleasă (${lang}). În aplicația reală traduce asistentul AI.]` };
+};
 // Simulated assistant for the demo: the real app asks Claude on the server.
 (api as any).draft = async (d: { accountId: number; messageId?: number; notes: string }) => {
   const m = msgs.find((x) => x.id === d.messageId);
