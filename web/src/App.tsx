@@ -3,6 +3,7 @@ import DOMPurify from "dompurify";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Admin from "./Admin";
 import { MailFrame, textToHtml } from "./MailFrame";
+import { TranslatePanel } from "./Translate";
 import { printMessage } from "./print";
 import { AccountFolders, folderLabel } from "./Folders";
 import { BodyEditor, type BodyEditorHandle } from "./BodyEditor";
@@ -336,6 +337,7 @@ export default function App() {
   const [search, setSearch] = useState("");
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [confirmTake, setConfirmTake] = useState(false);
+  const [translating, setTranslating] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [scheduled, setScheduled] = useState<Scheduled[]>([]);
   const [showScheduled, setShowScheduled] = useState(false);
@@ -422,7 +424,7 @@ export default function App() {
 
   useEffect(() => { if (logged) void loadAccounts().catch(() => {}); }, [logged, loadAccounts]);
   useEffect(() => { if (logged) void api.me().then((m) => { setAiEnabled(m.aiEnabled); }).catch(() => {}); }, [logged, adminOpen]);
-  useEffect(() => { setConfirmTake(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
+  useEffect(() => { setConfirmTake(false); setTranslating(false); openIdRef.current = open?.id ?? null; }, [open?.id]);
   useEffect(() => setConfirmAll(false), [folderId]);
   useEffect(() => { if (logged) void loadScheduled(); }, [logged, loadScheduled]);
   const searching = !!view || search.trim().length >= 2 || !!(filters.from || filters.to || filters.attName || filters.after || filters.before || filters.attachments || filters.unread);
@@ -929,6 +931,7 @@ export default function App() {
               <button onClick={() => reply(false)}>Răspunde</button>
               <button onClick={() => reply(true)}>Răspunde tuturor</button>
               <button onClick={forward}>Redirecționează</button>
+              {aiEnabled && <button className={translating ? "flag-on" : ""} onClick={() => setTranslating((t) => !t)} title="Traduce mailul cu asistentul AI (doar pentru dumneavoastră)">🌐 {translating ? "Ascunde traducerea" : "Traduce"}</button>}
               <button disabled={!!open.loading} onClick={() => printMessage(open, session.name)} title="Printează mailul (Ctrl+P)">🖨 Print</button>
               <button className={rowOf(open.id)?.flagged ? "flag-on" : ""} onClick={() => void mark([open.id], { flagged: !rowOf(open.id)?.flagged })} title="Doar pentru dumneavoastră">⚑ {rowOf(open.id)?.flagged ? "Scoate stegulețul" : "Steguleț"}</button>
               <CategoryMenu all={categories} current={(rowOf(open.id)?.categories ?? "").split(",").filter(Boolean)} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([open.id], { categories: names })} />
@@ -952,6 +955,7 @@ export default function App() {
                 ))}
               </div>
             )}
+            {translating && <TranslatePanel messageId={open.id} onClose={() => setTranslating(false)} />}
             {open.body?.html
               ? <MailFrame html={open.body.html} />
               : open.loading ? <p className="muted loading">Se încarcă mesajul…</p>

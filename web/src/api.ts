@@ -88,6 +88,9 @@ export const api = {
   // Returns a draft for the compose window. Never sends.
   draft: (d: { accountId: number; messageId?: number; notes: string }) =>
     call<{ text: string; note?: string | null }>("/api/draft", { method: "POST", body: JSON.stringify(d) }),
+  // AI translation of a received mail, for the reader only. Never sends.
+  translate: (messageId: number, lang: string) =>
+    call<{ text: string }>("/api/translate", { method: "POST", body: JSON.stringify({ messageId, lang }) }),
   admin: {
     brand: () => call<{ accountId: number | null; accounts: { id: number; name: string }[] }>("/api/admin/brand"),
     setBrand: (accountId: number | null) => call("/api/admin/brand", { method: "PUT", body: JSON.stringify({ accountId }) }),
