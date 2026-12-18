@@ -111,6 +111,7 @@ export function queryMessages(db: DB, userId: number, where: string[], params: R
               COALESCE(um.flagged, 0) AS flagged, COALESCE(um.categories, '') AS categories, um.remind_at, COALESCE(um.reminded, 0) AS reminded,
               CASE WHEN r.message_id IS NULL THEN 0 ELSE 1 END AS is_read,
               cu.display_name AS claimed_by, CASE WHEN c.user_id = @u THEN 1 ELSE 0 END AS claimed_by_me,
+              du.display_name AS danger_by,
               f.name AS folder_name, a.name AS account_name
        FROM messages m
        JOIN folders f ON f.id = m.folder_id JOIN accounts a ON a.id = f.account_id
@@ -118,6 +119,8 @@ export function queryMessages(db: DB, userId: number, where: string[], params: R
        LEFT JOIN user_marks um ON um.message_id = m.id AND um.user_id = @u
        LEFT JOIN claims c ON c.message_id = m.id
        LEFT JOIN users cu ON cu.id = c.user_id
+       LEFT JOIN dangers d ON d.message_id = m.id
+       LEFT JOIN users du ON du.id = d.user_id
        WHERE ${visible} ${where.length ? "AND " + where.join(" AND ") : ""}
        ORDER BY m.date DESC
        LIMIT @limit`
@@ -224,6 +227,40 @@ export function release(db: DB, userId: number, messageId: number, isAdmin: bool
   if (!cur) return true;
   if (cur.user_id !== userId && !isAdmin) return false;
   db.prepare("DELETE FROM claims WHERE message_id = ?").run(messageId);
+  return true;
+}
+
+export interface Danger { user_id: number; display_name: string; marked_at: string }
+
+export function getDanger(db: DB, messageId: number) {
+  return db
+    .prepare("SELECT d.user_id, u.display_name, d.marked_at FROM dangers d JOIN users u ON u.id = d.user_id WHERE d.message_id = ?")
+    .get(messageId) as Danger | undefined;
+}
+
+// Copies of the same mail (same Message-ID) in the mailboxes this colleague can see.
+function copiesOf(db: DB, messageId: number, accounts: Set<number>) {
+  const rows = db.prepare(
+    `SELECT m.id, f.account_id FROM messages m JOIN folders f ON f.id = m.folder_id
+     WHERE m.id = @id OR (m.message_id IS NOT NULL AND m.message_id = (SELECT message_id FROM messages WHERE id = @id))`
+  ).all({ id: messageId }) as { id: number; account_id: number }[];
+  return rows.filter((r) => r.id === messageId || accounts.has(r.account_id)).map((r) => r.id);
+}
+
+// "⚠ Periculos": visible to every colleague. The same mail received in other mailboxes is marked too.
+export function markDanger(db: DB, userId: number, messageId: number, accounts: Set<number>) {
+  const up = db.prepare("INSERT INTO dangers (message_id, user_id) VALUES (?, ?) ON CONFLICT(message_id) DO NOTHING");
+  db.transaction(() => copiesOf(db, messageId, accounts).forEach((id) => up.run(id, userId)))();
+  return getDanger(db, messageId);
+}
+
+// Only the colleague who marked it, or an admin, can take the warning off.
+export function clearDanger(db: DB, userId: number, messageId: number, isAdmin: boolean, accounts: Set<number>) {
+  const cur = getDanger(db, messageId);
+  if (!cur) return true;
+  if (cur.user_id !== userId && !isAdmin) return false;
+  const del = db.prepare("DELETE FROM dangers WHERE message_id = ?");
+  db.transaction(() => copiesOf(db, messageId, accounts).forEach((id) => del.run(id)))();
   return true;
 }
 
