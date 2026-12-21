@@ -45,7 +45,11 @@ describe("preferințe personale", () => {
     expect(await subjects(ana)).toEqual(["Comandă", "Reclamă"]);
     expect(await unread(ana)).toBe(2);
     expect((db.prepare("SELECT COUNT(*) AS c FROM messages").get() as { c: number }).c).toBe(2);
-    // Undo
+    // "Șterse de mine" lists it for Marius only, so he can restore it later.
+    const deleted = async (t: string) => (await app.inject({ url: "/api/search?deleted=1", headers: h(t) })).json().map((m: any) => m.subject);
+    expect(await deleted(marius)).toEqual(["Reclamă"]);
+    expect(await deleted(ana)).toEqual([]);
+    // Restore
     await app.inject({ method: "POST", url: "/api/messages/hide", headers: h(marius), payload: { ids: [1], hidden: false } });
     expect(await subjects(marius)).toEqual(["Comandă", "Reclamă"]);
   });

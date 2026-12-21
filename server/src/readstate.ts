@@ -100,9 +100,11 @@ export function unreadCounts(db: DB, userId: number) {
 }
 
 // One query for every list (folder, search, flagged, snoozed, category).
-export function queryMessages(db: DB, userId: number, where: string[], params: Record<string, unknown>, limit = 200, opts: { snoozed?: boolean; ignored?: boolean } = {}) {
+export function queryMessages(db: DB, userId: number, where: string[], params: Record<string, unknown>, limit = 200, opts: { snoozed?: boolean; ignored?: boolean; deleted?: boolean } = {}) {
   wakeReminders(db);
-  const visible = opts.snoozed ? `${NOT_HIDDEN} AND um.remind_at IS NOT NULL`
+  // "Șterse de mine": what this colleague deleted for himself, so he can restore it.
+  const visible = opts.deleted ? "EXISTS (SELECT 1 FROM hidden h WHERE h.message_id = m.id AND h.user_id = @u)"
+    : opts.snoozed ? `${NOT_HIDDEN} AND um.remind_at IS NOT NULL`
     : opts.ignored ? `${NOT_HIDDEN} AND ${IGNORED}`
     : VISIBLE;
   return db

@@ -272,7 +272,8 @@ export const api = {
     const words = norm(f.q ?? "").split(/\s+/).filter(Boolean);
     const res = msgs.filter((m) => {
       const fo = folders.find((x) => x.id === m.folder_id)!;
-      if (!allowed().has(fo.account_id) || myHidden().has(m.id)) return false;
+      if (!allowed().has(fo.account_id) || (f.deleted ? !myHidden().has(m.id) : myHidden().has(m.id))) return false;
+      if (f.deleted) return true;
       if (f.snoozed ? !snoozed(m.id) : snoozed(m.id)) return false;
       if (!f.snoozed && (f.ignored ? !ignored(m) : ignored(m))) return false;
       if (f.flagged && !mk(m.id).flagged) return false;

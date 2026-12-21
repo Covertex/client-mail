@@ -349,7 +349,7 @@ export default function App() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [catEdit, setCatEdit] = useState(false);
   const [viewing, setViewing] = useState<ViewedAttachment | null>(null);
-  const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; ignored?: boolean; category?: string }>(null);
+  const [view, setView] = useState<null | { flagged?: boolean; snoozed?: boolean; ignored?: boolean; deleted?: boolean; category?: string }>(null);
   const [threads, setThreads] = useState(() => localStorage.getItem("threads") === "1");
   const [syncing, setSyncing] = useState(false);
   const [syncPct, setSyncPct] = useState<{ percent: number; account: string | null } | null>(null);
@@ -597,6 +597,18 @@ export default function App() {
     });
   };
 
+  // "Șterse de mine" → back where it was (only for this colleague; the mailbox never changed).
+  const restoreForMe = async (ids: number[]) => {
+    try {
+      await api.hide(ids, false);
+      setResults((rs) => rs && rs.filter((x) => !ids.includes(x.id)));
+      if (open && ids.includes(open.id)) setOpen(null);
+      setSelected((s) => { const n = new Set(s); ids.forEach((i) => n.delete(i)); return n; });
+      void loadAccounts(); void loadMessages();
+      setToast(`${ids.length} ${ids.length === 1 ? "mesaj restaurat" : "mesaje restaurate"}: ${ids.length === 1 ? "a revenit" : "au revenit"} în dosarul ${ids.length === 1 ? "lui" : "lor"}.`);
+    } catch (e) { setToast((e as Error).message); }
+  };
+
   const toggleRead = async (m: MessageRow, members?: number[]) => {
     const ids = members?.length ? members : [m.id];
     await api.setRead(ids, !m.is_read);
@@ -824,6 +836,7 @@ export default function App() {
             <button className={`folder ${view?.flagged ? "active" : ""}`} onClick={() => setView({ flagged: true })}><span>⚑ Cu steguleț</span></button>
             <button className={`folder ${view?.snoozed ? "active" : ""}`} onClick={() => setView({ snoozed: true })}><span>⏰ Amânate</span></button>
             <button className={`folder ${view?.ignored ? "active" : ""}`} onClick={() => setView({ ignored: true })} title="Mailurile de la expeditorii marcați „Nu mă interesează”, din toate conturile. Doar pentru dumneavoastră."><span>🚫 Nu mă interesează</span></button>
+            <button className={`folder ${view?.deleted ? "active" : ""}`} onClick={() => setView({ deleted: true })} title="Mailurile șterse de dumneavoastră (doar pentru dumneavoastră), din toate conturile. De aici le puteți restaura."><span>🗑 Șterse de mine</span></button>
             {categories.map((c) => (
               <button key={c.name} className={`folder ${view?.category === c.name ? "active" : ""}`} onClick={() => setView({ category: c.name })}>
                 <span><i className="dot" style={{ background: c.color }} />{c.name}</span></button>
@@ -873,7 +886,7 @@ export default function App() {
         <div className="list-top">
         <div className="list-head">
           <button className="ghost back" onClick={() => setFolderId(null)}>‹</button>
-          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})${deepSearch ? " · caut și pe server…" : searchFailed ? " · căutarea nu a reușit, încearcă din nou" : ""}` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
+          <b>{results ? `${view?.flagged ? "⚑ Cu steguleț" : view?.snoozed ? "⏰ Amânate" : view?.ignored ? "🚫 Nu mă interesează" : view?.deleted ? "🗑 Șterse de mine" : view?.category ? `🏷 ${view.category}` : "Rezultate căutare"} (${results.length}${results.length >= 200 ? "+" : ""})${deepSearch ? " · caut și pe server…" : searchFailed ? " · căutarea nu a reușit, încearcă din nou" : ""}` : <>{account?.name} · {folder ? folderLabel(folder) : ""}</>}</b>
           <label className="filter" title="Grupează mailurile cu același subiect"><input type="checkbox" checked={threads} onChange={(e) => setThreads(e.target.checked)} /> Conversații</label>
           <label className="filter"><input type="checkbox" checked={onlyUnread} onChange={(e) => setOnlyUnread(e.target.checked)} /> Necitite</label>
         </div>
@@ -887,7 +900,9 @@ export default function App() {
             <CategoryMenu all={categories} current={[]} onEdit={() => setCatEdit(true)} onSet={(names) => void mark([...selected], { categories: names })} />
             <RemindMenu active={false} onSet={(d) => { void mark([...selected], { remindAt: d && d.toISOString() }); setSelected(new Set()); }} />
             <MoveMenu groups={moveGroups([...selected])} isAdmin={session.isAdmin} onMove={(ids, f, rule) => void moveTo(ids, f, rule)} />
-            <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>
+            {view?.deleted
+              ? <button onClick={() => void restoreForMe([...selected])} title="Mailurile revin în dosarele lor">↩ Restaurează</button>
+              : <button onClick={() => void bulkDelete()} title="Șterge doar pentru mine: mailurile rămân pe server și la colegi">🗑 Șterge</button>}
             <button className="ghost" title="Renunță la selecție" onClick={() => setSelected(new Set())}>✕</button>
           </>}
           {selected.size === 0 && (folder?.unread ?? 0) > 0 && (confirmAll
@@ -917,7 +932,9 @@ export default function App() {
               {m.sent ? null : view?.ignored
                 ? <button className="ghost" title="Mă interesează din nou: mailurile de la acest expeditor revin în Inbox" onClick={(e) => { e.stopPropagation(); void interestedAgain(m); }}>↩</button>
                 : <button className="ghost" title="Nu mă interesează: citit și, doar pentru mine, mailurile de la acest expeditor (și cele viitoare) merg în „Nu mă interesează”" onClick={(e) => { e.stopPropagation(); void notInterested(m); }}>🚫</button>}
-              <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>
+              {view?.deleted
+                ? <button className="ghost" title="Restaurează: mailul revine în dosarul lui" onClick={(e) => { e.stopPropagation(); void restoreForMe([m.id]); }}>↩</button>
+                : <button className="ghost" title="Șterge doar pentru mine" onClick={(e) => { e.stopPropagation(); void deleteForMe(m); }}>🗑</button>}
               <button className="ghost" title={m.is_read ? "Marchează necitit" : "Marchează citit"} onClick={(e) => { e.stopPropagation(); void toggleRead(m, members); }}>{m.is_read ? "✉" : "✓"}</button>
             </span>
           </div>
@@ -972,7 +989,9 @@ export default function App() {
                 ? <button className="right" onClick={() => open && void interestedAgain(open)} title="Mailurile de la acest expeditor revin în Inbox">↩ Mă interesează din nou</button>
                 : <button className="right" onClick={() => open && void notInterested(open)} title="Doar pentru dumneavoastră: citit, iar mailurile de la acest expeditor (și cele viitoare, din toate conturile) merg în „Nu mă interesează”. Colegii le văd în continuare.">🚫 Nu mă interesează</button>}
               {!open.danger && !rowOf(open.id)?.sent && <button className="warn" onClick={() => void setDanger(true)} title="Avertizează toți colegii: mail cu virus sau înșelătorie (phishing). Apare cu roșu la toți.">⚠ Periculos</button>}
-              <button onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>
+              {view?.deleted
+                ? <button className="primary" onClick={() => open && void restoreForMe([open.id])} title="Mailul revine în dosarul lui">↩ Restaurează</button>
+                : <button onClick={() => open && void deleteForMe(open)} title="Mailul rămâne pe server și la colegi">🗑 Șterge pentru mine</button>}
             </div>
             <CategoryPills names={rowOf(open.id)?.categories ?? ""} all={categories} />
             {!!open.body?.attachments?.length && (
