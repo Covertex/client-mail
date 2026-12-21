@@ -249,6 +249,7 @@ export function buildApp(db: DB, opts: Opts) {
         attachments: z.coerce.number().default(0), accountId: z.coerce.number().optional(), unread: z.coerce.number().default(0),
         deep: z.coerce.number().default(0),
         flagged: z.coerce.number().default(0), snoozed: z.coerce.number().default(0), ignored: z.coerce.number().default(0), category: z.string().max(60).default(""),
+        deleted: z.coerce.number().default(0),
       }).parse(req.query);
       let ids = [...allowedAccounts(db, req.user.id)];
       if (f.accountId !== undefined) ids = ids.filter((i) => i === f.accountId);
@@ -273,7 +274,7 @@ export function buildApp(db: DB, opts: Opts) {
       if (f.unread) where.push("r.message_id IS NULL");
       if (f.flagged) where.push("um.flagged = 1");
       if (f.category) { where.push("(',' || um.categories || ',') LIKE @cat"); params.cat = `%,${f.category.replace(/[%_,]/g, "")},%`; }
-      const rows = queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored }) as ({ id: number; snippet: string | null } & Record<string, unknown>)[];
+      const rows = queryMessages(db, req.user.id, where, params, 200, { snoozed: !!f.snoozed, ignored: !!f.ignored, deleted: !!f.deleted }) as ({ id: number; snippet: string | null } & Record<string, unknown>)[];
       warm(rows.map((r) => r.id));
       if (!terms.length || !rows.length) return rows;
       // Show where the words were found in the text, like Outlook does.
