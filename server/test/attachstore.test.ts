@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { openDb, type DB } from "../src/db.js";
-import { readStored, saveAttachments, sweepAttachments } from "../src/attachstore.js";
+import { readStored, saveAttachments, reserve, storeFull, sweepAttachments } from "../src/attachstore.js";
 
 let db: DB;
 let dir: string;
@@ -40,5 +40,22 @@ describe("atașamente păstrate pe server", () => {
     db.prepare("UPDATE messages SET att_cached = 1 WHERE id = 1").run();
     sweepAttachments(db);
     expect(fs.readdirSync(dir)).toEqual(["1"]);
+  });
+
+  it("spațiul rezervat crește cu baza de date, ca backupul să aibă mereu loc", () => {
+    const file = path.join(dir, "mare.db");
+    const big = openDb(file);
+    const size = fs.statSync(file).size + fs.statSync(`${file}-wal`).size;
+    expect(reserve(big)).toBe(2 * 1024 ** 3 + 2 * size);
+  });
+
+  it("disc aproape plin: nu mai salvează și șterge fișierele vechi", () => {
+    saveAttachments(db, 1, [{ index: 1, content: Buffer.from("XLSX") }]);
+    db.prepare("UPDATE messages SET att_cached = 1 WHERE id = 1").run();
+    expect(saveAttachments(db, 2, [{ index: 0, content: Buffer.from("x") }], 1000)).toBe(false);
+    expect(storeFull(db, 1000)).toBe(true);
+    sweepAttachments(db, 1000);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(db.prepare("SELECT att_cached FROM messages WHERE id = 1").pluck().get()).toBe(0);
   });
 });

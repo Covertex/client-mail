@@ -37,5 +37,5 @@ Cheia API Anthropic se pune din aplicație (Administrare → Asistent AI) și se
 
 ## Instalare pe VPS (Ubuntu)
 
-Vezi `scripts/install.sh`: instalează Node.js, Caddy (HTTPS automat), serviciul systemd, firewall și backup zilnic,
+Vezi `scripts/install.sh`: instalează Node.js, Caddy (HTTPS automat), serviciul systemd, firewall și backup zilnic (comprimat, ultimele 3),
 apoi cere în terminal datele primului administrator. Actualizări: `bash /opt/client-mail/scripts/update.sh`.

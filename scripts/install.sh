@@ -108,15 +108,8 @@ systemctl restart caddy
 echo "==> Firewall"
 ufw allow OpenSSH >/dev/null && ufw allow 80/tcp >/dev/null && ufw allow 443/tcp >/dev/null && ufw --force enable
 
-echo "==> Backup zilnic al bazei de date (păstrat 14 zile)"
-cat > /etc/cron.daily/client-mail-backup <<'CRON'
-#!/bin/sh
-mkdir -p /var/backups/client-mail
-sqlite_file=/var/lib/client-mail/mail.db
-[ -f "$sqlite_file" ] && cp "$sqlite_file" "/var/backups/client-mail/mail-$(date +%F).db"
-find /var/backups/client-mail -name 'mail-*.db' -mtime +14 -delete
-CRON
-chmod 755 /etc/cron.daily/client-mail-backup
+echo "==> Backup zilnic al bazei de date (comprimat, ultimele 3)"
+bash "$APP_DIR/scripts/backup.sh" --install
 
 run_admin() { sudo -u clientmail env $(grep -v '^#' "$ENV_FILE" | xargs) "$@" node "$APP_DIR/server/dist/admin.js" "${ADMIN_ARGS[@]}"; }
 ADMIN_ARGS=(has-admin)
