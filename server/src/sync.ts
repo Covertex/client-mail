@@ -78,6 +78,10 @@ const HINTS: Record<string, string> = {
 export function describeError(e: unknown): string {
   const ex = e as Error & { code?: string; address?: string; port?: number; errors?: unknown[];
     responseText?: string; executedCommand?: string; authenticationFailed?: boolean };
+  // Our own server can't write (not a mail server problem).
+  if (ex?.code === "ENOSPC" || ex?.code === "SQLITE_FULL" || ex?.code?.startsWith("SQLITE_IOERR")) {
+    return `Aplicația nu poate scrie pe discul serverului, probabil este plin. Anunță administratorul. (${ex.code})`;
+  }
   if (ex?.authenticationFailed) return `Autentificare eșuată: utilizator sau parolă greșită${ex.responseText ? ` (${ex.responseText})` : ""}`;
   const parts = Array.isArray(ex?.errors) && ex.errors.length ? ex.errors as typeof ex[] : [ex];
   const lines = parts.map((p) => {
@@ -438,7 +442,7 @@ async function prefetchBodies(db: DB, client: ImapFlow, folderId: number) {
     `SELECT id, uid FROM messages WHERE folder_id = ? AND date >= ?
        AND ((body_html IS NULL AND body_text IS NULL) OR (? = 0 AND has_attachments = 1 AND att_cached = 0 AND (attachments IS NULL OR attachments != '[]')))
      ORDER BY date DESC LIMIT ?`
-  ).all(folderId, since, storeFull() ? 1 : 0, PREFETCH) as { id: number; uid: number }[];
+  ).all(folderId, since, storeFull(db) ? 1 : 0, PREFETCH) as { id: number; uid: number }[];
   if (!missing.length) return;
   const byUid = new Map(missing.map((m) => [m.uid, m.id]));
   for await (const msg of client.fetch(missing.map((m) => m.uid).join(","), { uid: true, source: true }, { uid: true })) {
