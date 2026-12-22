@@ -14,8 +14,13 @@ const msgDir = (db: DB, messageId: number) => path.join(attachDir(db), String(me
 
 // Disk space always left free: when the disk fills up, the database can no longer write
 // (SQLITE_FULL, SQLITE_IOERR_SHMSIZE) and the whole app stops. Saved attachments are only
-// a cache, so they give way first.
-const RESERVE = Number(process.env.DISK_RESERVE_GB ?? 2) * 1024 * 1024 * 1024;
+// a cache, so they give way first. Twice the database size is added so that the daily
+// backup (backup.ts) always has room, also as the database grows.
+const MIN_FREE = Number(process.env.DISK_RESERVE_GB ?? 2) * 1024 * 1024 * 1024;
+export function reserve(db: DB): number {
+  const size = (f: string) => { try { return fs.statSync(f).size; } catch { return 0; } };
+  return MIN_FREE + 2 * (size(db.name) + size(`${db.name}-wal`));
+}
 export function diskFree(dir: string): number {
   try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; } // folder not made yet
 }
@@ -23,7 +28,7 @@ export function diskFree(dir: string): number {
 let full = false;
 // True when the store reached its size limit or the disk is low: sync stops saving
 // attachments ahead of time (opening a mail still saves its files, if the disk has room).
-export const storeFull = (db: DB, free = diskFree(attachDir(db))) => full || free < RESERVE;
+export const storeFull = (db: DB, free = diskFree(attachDir(db))) => full || free < reserve(db);
 
 // Saves a message's attachments. False when one is too large to keep (it is then
 // always read from the mail server).
@@ -32,7 +37,7 @@ export function saveAttachments(db: DB, messageId: number, files: { index: numbe
   const dir = msgDir(db, messageId);
   try {
     fs.mkdirSync(attachDir(db), { recursive: true });
-    if ((free ?? diskFree(attachDir(db))) < RESERVE) return false;
+    if ((free ?? diskFree(attachDir(db))) < reserve(db)) return false;
     fs.mkdirSync(dir, { recursive: true });
     for (const f of files) {
       const tmp = path.join(dir, `${f.index}.tmp`);
@@ -74,7 +79,7 @@ export function sweepAttachments(db: DB, freeNow?: number) {
   }
   let total = kept.reduce((n, k) => n + k.size, 0);
   full = total > MAX_TOTAL * 0.9;
-  let missing = RESERVE - (freeNow ?? diskFree(dir)); // bytes to give back to the disk
+  let missing = reserve(db) - (freeNow ?? diskFree(dir)); // bytes to give back to the disk
   kept.sort((a, b) => a.date.localeCompare(b.date));
   const forget = db.prepare("UPDATE messages SET att_cached = 0 WHERE id = ?");
   for (const k of kept) {
